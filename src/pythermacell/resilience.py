@@ -181,11 +181,9 @@ class CircuitBreaker:
                 self._failure_count = 0
                 self._success_count = 0
                 self._opened_at = None
-        elif self._state == CircuitState.CLOSED:
-            # Reset failure count on success
-            if self._failure_count > 0:
-                _LOGGER.debug("Circuit breaker resetting failure count after success")
-                self._failure_count = 0
+        elif self._state == CircuitState.CLOSED and self._failure_count > 0:
+            _LOGGER.debug("Circuit breaker resetting failure count after success")
+            self._failure_count = 0
 
     def record_failure(self, exception: Exception) -> None:
         """Record a failed operation.
