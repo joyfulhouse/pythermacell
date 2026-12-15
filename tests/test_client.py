@@ -646,3 +646,37 @@ class TestClientContextManager:
             pass
 
         assert not test_client.session.closed
+
+
+@pytest.mark.parametrize("endpoint", ["params", "config", "status"])
+async def test_discovery_retries_after_incomplete_snapshot(endpoint: str) -> None:
+    """Never cache a half-discovered device when one endpoint fails."""
+    client = ThermacellClient("user", "test")
+    api = client.api
+    api.get_nodes = AsyncMock(return_value=(200, {"nodes": ["node1"]}))
+    api.get_node_params = AsyncMock(return_value=(200, SAMPLE_PARAMS_RESPONSE))
+    api.get_node_status = AsyncMock(return_value=(200, SAMPLE_STATUS_RESPONSE))
+    api.get_node_config = AsyncMock(return_value=(200, SAMPLE_CONFIG_RESPONSE))
+    request = getattr(api, f"get_node_{endpoint}")
+    request.side_effect = [(503, None), request.return_value]
+    assert await client.get_devices() == []
+    assert not client._devices
+    devices = await client.get_devices()
+    assert len(devices) == 1
+    assert devices[0].is_online
+    assert devices[0].serial_number == "SN123456"
+
+
+async def test_unavailable_group_membership_is_distinct_from_empty() -> None:
+    """Strict account reconciliation must surface incomplete membership reads."""
+    client = ThermacellClient("user", "test")
+    client.api.get_groups = AsyncMock(return_value=(503, None))
+    client.api.get_group_nodes = AsyncMock(return_value=(503, None))
+    client.api.get_group = AsyncMock(return_value=(503, None))
+    with pytest.raises(DeviceError, match="membership: HTTP 503"):
+        await client.get_groups(strict=True)
+    with pytest.raises(DeviceError, match="members: HTTP 503"):
+        await client.get_group_nodes("group", strict=True)
+    assert await client.get_groups() == []
+    assert await client.get_group_nodes("group") == []
+    assert await client.get_group("group") is None

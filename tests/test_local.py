@@ -249,3 +249,60 @@ async def test_register_local_requires_active_session(local_peer: Any) -> None:
     api.configure_local(transport.endpoint)
     assert await api.update_node_params("hub", {"LIV Hub": {"Enable Repellers": False}}) == (200, {})
     assert api.last_transport["hub"] == "local"
+
+
+@pytest.mark.parametrize(
+    ("scheme", "patch", "error"),
+    [(3, 0, "Unsupported advertised"), (2, 2, "Unsupported local security patch")],
+)
+async def test_unknown_local_security_fails_before_write(local_peer: Any, scheme: int, patch: int, error: str) -> None:
+    """Do not fall back to a different protocol when the peer asks for an unsupported one."""
+    peer, transport, _ = await local_peer(scheme, patch)
+    with pytest.raises(DeviceError, match=error):
+        await transport.write({"LIV Hub": {"LED Brightness": 42}})
+    assert peer.writes == []
+
+
+@pytest.mark.parametrize(("scheme", "fault"), [(1, "proof"), (2, "proof"), (2, "nonce"), (1, "status")])
+async def test_invalid_peer_session_blocks_mutation(
+    local_peer: Any, monkeypatch: pytest.MonkeyPatch, scheme: int, fault: str
+) -> None:
+    """Reject a malformed handshake even if the peer accepted the client's proof."""
+    peer, transport, http = await local_peer(scheme)
+    handler = f"_security{scheme}"
+    respond = getattr(peer, handler)
+
+    def corrupt_reply(packet: SessionData, response: SessionData) -> None:
+        respond(packet, response)
+        security = getattr(response, f"sec{scheme}")
+        if security.WhichOneof("payload") != "sr1":
+            return
+        if fault == "status":
+            security.sr1.status = 1
+        elif fault == "nonce":
+            security.sr1.device_nonce = b"short"
+        elif scheme == 1:
+            security.sr1.device_verify_data = b""
+        else:
+            security.sr1.device_proof = b""
+
+    monkeypatch.setattr(peer, handler, corrupt_reply)
+    api = ThermacellAPI(auth_handler=MagicMock(), session=http.session)
+    api.local_transports["hub"] = transport
+    api.request = AsyncMock()
+    error = "authentication failed" if fault == "status" else "proof"
+    with pytest.raises(DeviceError, match=error):
+        await api.update_node_params("hub", {"LIV Hub": {"LED Brightness": 42}})
+    assert peer.writes == []
+    api.request.assert_not_awaited()
+
+
+async def test_local_params_use_authenticated_snapshot(local_peer: Any) -> None:
+    """A successful local read should require no cloud request."""
+    _, transport, http = await local_peer(2)
+    api = ThermacellAPI(auth_handler=MagicMock(), session=http.session)
+    api.local_transports["hub"] = transport
+    api.request = AsyncMock()
+    assert await api.get_node_params("hub") == (200, {"LIV Hub": {"Enable Repellers": False}})
+    assert api.last_transport["hub"] == "local"
+    api.request.assert_not_awaited()

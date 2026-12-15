@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 from http import HTTPStatus
 from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -603,3 +604,81 @@ async def test_confirmation_network_failure_restores_power(device: ThermacellDev
     with pytest.raises(ClientConnectionError):
         await device.set_power(False, verify=True)
     assert device.is_powered_on
+
+
+@pytest.mark.parametrize("endpoint", ["params", "status", "config"])
+@pytest.mark.parametrize("failure", ["timeout", "unavailable", "missing"])
+async def test_failed_refresh_preserves_last_snapshot(
+    device: ThermacellDevice, mock_api: ThermacellAPI, endpoint: str, failure: str
+) -> None:
+    """A partial refresh cannot publish a new snapshot or reset its age."""
+    listener = Mock()
+    device.add_listener(listener)
+    previous = device.last_refresh
+    request = getattr(mock_api, f"get_node_{endpoint}")
+    if failure == "timeout":
+        request.side_effect = TimeoutError
+    else:
+        request.return_value = (503, {}) if failure == "unavailable" else (200, None)
+
+    assert not await device.refresh()
+    assert device.last_refresh == previous
+    assert device.firmware_version == "5.3.2"
+    listener.assert_not_called()
+
+
+async def test_lightweight_poll_reuses_config_and_isolates_listeners(
+    device: ThermacellDevice, mock_api: ThermacellAPI
+) -> None:
+    """A listener failure must not prevent another observer from receiving the new data."""
+    assert await device.refresh()
+    assert device.firmware_version == "5.3.3"
+    bad_listener = Mock(side_effect=ValueError)
+    observer = Mock()
+    device.add_listener(bad_listener)
+    device.add_listener(observer)
+    device.add_listener(observer)
+    mock_api.get_node_params.return_value = (
+        200,
+        {"LIV Hub": {"Enable Repellers": False, "System Runtime": 42, "System Status": 1}},
+    )
+
+    assert await device.refresh(skip_config=True)
+    mock_api.get_node_config.assert_awaited_once_with(device.node_id)
+    assert device.firmware_version == "5.3.3"
+    assert device.system_runtime == 252  # 42 tenths of an hour, in minutes.
+    assert device.system_status == 1
+    assert device.enable_repellers is False
+    assert device.cartridge_present is None
+    bad_listener.assert_called_once_with(device)
+    observer.assert_called_once_with(device)
+    device.remove_listener(bad_listener)
+    device.remove_listener(observer)
+    assert await device.refresh(skip_config=True)
+    observer.assert_called_once()
+
+
+async def test_polling_recovers_then_stops_on_shutdown(device: ThermacellDevice) -> None:
+    """A failed poll should not kill the task, and shutdown must stop it."""
+    recovered = asyncio.Event()
+    attempts = 0
+
+    async def poll() -> bool:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return False
+        recovered.set()
+        return True
+
+    device.refresh = poll
+    await device.start_auto_refresh(interval=0)
+    try:
+        async with asyncio.timeout(5):
+            await recovered.wait()
+    finally:
+        await device.shutdown()
+    assert attempts >= 2
+    stopped_at = attempts
+    await asyncio.sleep(0)
+    assert attempts == stopped_at
