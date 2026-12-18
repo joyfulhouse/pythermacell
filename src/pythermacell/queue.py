@@ -9,7 +9,6 @@ This module provides intelligent request queuing that:
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -359,10 +358,17 @@ class CommandQueue:
 
         await self.cancel_all()
 
-        if self._processor_task is not None:
-            self._processor_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._processor_task
-            self._processor_task = None
+        task = self._processor_task
+        if task is not None:
+            task.cancel()
+            try:
+                # asyncio.wait() propagates a cancellation of the caller, which
+                # awaiting the task inside suppress(CancelledError) would swallow.
+                await asyncio.wait({task})
+            finally:
+                if task.done() and self._processor_task is task:
+                    self._processor_task = None
+            if not task.cancelled():
+                task.result()  # re-raise a processor failure, as awaiting it did
 
         _LOGGER.debug("Command queue shutdown complete")

@@ -324,3 +324,34 @@ async def test_new_exception_type_logs_traceback_again(caplog: pytest.LogCapture
         await device.shutdown()
     with_traceback = [r for r in caplog.records if r.exc_info]
     assert [type(r.exc_info[1]).__name__ for r in with_traceback] == ["ValueError", "KeyError"]  # type: ignore[index]
+
+
+async def test_command_queue_shutdown_propagates_callers_cancellation() -> None:
+    from pythermacell.queue import CommandQueue
+
+    gate = asyncio.Event()
+    started = asyncio.Event()
+
+    async def processor() -> None:
+        started.set()
+        try:
+            await asyncio.sleep(3600)
+        except asyncio.CancelledError:
+            await gate.wait()
+            raise
+
+    queue = CommandQueue()
+    queue._processor_task = asyncio.ensure_future(processor())
+    await started.wait()
+    stopping = asyncio.ensure_future(queue.shutdown())
+    for _ in range(5):
+        await asyncio.sleep(0)
+    asyncio.get_running_loop().call_later(0.2, gate.set)
+    stopping.cancel()
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await stopping
+    finally:
+        gate.set()
+        await queue.shutdown()
+    assert queue._processor_task is None

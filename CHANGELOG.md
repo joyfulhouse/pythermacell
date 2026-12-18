@@ -24,8 +24,9 @@ offline-startup behavior changes.
   (`auto_refresh_error` is set before the call).
 
 ### Fixed
-- `stop_auto_refresh()` (and so `shutdown()` and `ThermacellClient.__aexit__`)
-  no longer swallows a cancellation of its caller.
+- `stop_auto_refresh()` and `CommandQueue.shutdown()` (and so
+  `ThermacellDevice.shutdown()` and `ThermacellClient.__aexit__`) no longer
+  swallow a cancellation of their caller.
 - `ThermacellDevice.shutdown()` shuts down the command queue, and
   `ThermacellClient.__aexit__` exits the API (closing owned sessions), even if
   stopping auto-refresh is cancelled. `ThermacellClient.__aexit__` cancels
