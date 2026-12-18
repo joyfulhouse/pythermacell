@@ -289,7 +289,8 @@ AuthenticationError` clauses behave exactly as before.
 | HTTP 400 with `error_code` 101009 ("Incorrect user name or password", per `docs/api/openapi.yaml`) | `CredentialsRejectedError` (`status=400`) | Credentials rejected. |
 | HTTP 429 | `TransientAuthenticationError` (`status=429`, `retry_after` from a numeric `Retry-After`) | Throttled. Retry later. |
 | HTTP 5xx | `TransientAuthenticationError` (`status`) | Cloud outage. Retry later. |
-| HTTP 200 whose body is invalid JSON or not a JSON object | `TransientAuthenticationError` (`status=200`) | Malformed response. Retry later. |
+| HTTP 200 with a JSON content type whose body is invalid JSON, undecodable, or not a JSON object | `TransientAuthenticationError` (`status=200`) | Malformed response. Retry later. |
+| HTTP 200 with a non-JSON content type (for example an HTML error page) | `ThermacellConnectionError` | Unchanged from earlier releases. |
 | Any other status (for example 403, or 400 with another code), or a 200 without a usable access token or `custom:user_id` | `AuthenticationError` | Unclassified. Not success, and not proof the credentials are wrong. |
 | Timeout / connection failure | `ThermacellTimeoutError` / `ThermacellConnectionError` | Unchanged. |
 
@@ -298,8 +299,13 @@ copied into exception messages. A 200 response without a valid access token
 and user ID clears the stored authentication state, so a failed relogin never
 pairs a new token with a previous session's user ID. `handle_auth_retry()`
 re-raises the same class it received (with `status` and `retry_after`).
-With a configured `ExponentialBackoff`, every class is still retried as
-before.
+
+A `CredentialsRejectedError` is raised on the first attempt: a configured
+`ExponentialBackoff` doesn't retry it, so the password isn't re-sent and a later
+503 or timeout can't replace the rejection. It isn't counted toward the
+`CircuitBreaker`, so repeated rejections keep raising `CredentialsRejectedError`
+instead of the breaker's `RuntimeError`. It also clears the stored tokens.
+Transient and unclassified failures are retried and counted as before.
 
 To distinguish them:
 

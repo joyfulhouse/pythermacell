@@ -189,7 +189,7 @@ class TestHandleAuthRetry:
         # Should raise AuthenticationError when retry fails
         with pytest.raises(
             AuthenticationError,
-            match=r"Reauthentication failed after receiving status 403.*Credentials may be invalid",
+            match=r"Reauthentication failed after receiving status 403.*Cause unclassified",
         ):
             await handler.handle_auth_retry(HTTPStatus.FORBIDDEN)
 

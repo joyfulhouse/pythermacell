@@ -250,12 +250,14 @@ class AuthenticationHandler:
                 payload += "=" * padding
 
             decoded_bytes = base64.urlsafe_b64decode(payload)
-            decoded_payload: dict[str, Any] = json.loads(decoded_bytes.decode("utf-8"))
+            decoded_payload: object = json.loads(decoded_bytes.decode("utf-8"))
         except (ValueError, KeyError, json.JSONDecodeError, UnicodeDecodeError) as exc:
             _LOGGER.debug("Failed to decode JWT payload: %s", exc)
             return {}
-        else:
-            return decoded_payload
+        if not isinstance(decoded_payload, dict):
+            _LOGGER.debug("Invalid JWT payload: not a JSON object")
+            return {}
+        return decoded_payload
 
     async def authenticate(self, *, force: bool = False) -> bool:
         """Authenticate with the Thermacell API using username and password.
@@ -270,6 +272,11 @@ class AuthenticationHandler:
         - Circuit breaker will block requests when open
         - Exponential backoff will retry failed attempts with delays
         - Rate limiter will respect 429 Retry-After headers
+
+        A `CredentialsRejectedError` is never retried and never counted toward
+        the circuit breaker. It clears the stored authentication state and is
+        raised on the first attempt, so a later attempt can't replace it with
+        a transient error.
 
         Args:
             force: If True, always authenticate even if tokens appear valid.
@@ -320,6 +327,15 @@ class AuthenticationHandler:
                         self._circuit_breaker.record_success()
 
                     return result
+
+                except CredentialsRejectedError:
+                    # A rejection is an answer, not a service failure. Don't
+                    # retry it (re-sending a rejected password helps nothing
+                    # and can lock the account), don't count it toward the
+                    # circuit breaker (an open breaker would hide it behind a
+                    # RuntimeError), and drop the session it invalidates.
+                    self.clear_authentication()
+                    raise
 
                 except (AuthenticationError, ThermacellTimeoutError, ThermacellConnectionError) as exc:
                     last_exception = exc
@@ -610,5 +626,5 @@ class AuthenticationHandler:
             msg = f"Reauthentication after receiving status {status_code} could not complete. Retry later."
             raise TransientAuthenticationError(msg, status=exc.status, retry_after=exc.retry_after) from None
         except AuthenticationError:
-            msg = f"Reauthentication failed after receiving status {status_code}. Credentials may be invalid."
+            msg = f"Reauthentication failed after receiving status {status_code}. Cause unclassified."
             raise AuthenticationError(msg) from None

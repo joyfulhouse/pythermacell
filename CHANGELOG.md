@@ -18,12 +18,25 @@ stays gated on hardware evidence).
   explicitly rejected: HTTP 401, or HTTP 400 with the documented
   "Incorrect user name or password" code 101009. Carries `status`.
 - `TransientAuthenticationError(AuthenticationError)`, raised when login can't
-  complete: HTTP 429, HTTP 5xx, or a 200 whose body is invalid JSON or not a
-  JSON object. Carries `status` and `retry_after` (numeric `Retry-After`
+  complete: HTTP 429, HTTP 5xx, or a 200 JSON response whose body is invalid
+  JSON or not a JSON object. Carries `status` and `retry_after` (numeric `Retry-After`
   only). Prerequisite for offline bootstrap (#76): a cloud outage must not look
   like rejected credentials.
 
+### Changed
+- A `CredentialsRejectedError` is no longer retried by `ExponentialBackoff` and
+  no longer counts toward the `CircuitBreaker`. Before, a rejected password was
+  re-sent `max_retries` times, a later 503 or timeout could replace the
+  rejection, and enough rejections opened the breaker, so callers got a bare
+  `RuntimeError` that cached membership could mask. A rejection now also clears
+  the stored tokens. Transient and unclassified failures are retried and
+  counted as before.
+- `handle_auth_retry()` for an unclassified failure now says "Cause
+  unclassified" instead of "Credentials may be invalid".
+
 ### Fixed
+- An ID token whose JWT payload is valid JSON but not an object raised
+  `AttributeError`; it now raises `AuthenticationError`.
 - `handle_auth_retry()` no longer re-wraps every reauthentication failure as a
   plain `AuthenticationError`; it keeps the rejected/transient class.
 - A 429 login response raises the transient class whether or not a

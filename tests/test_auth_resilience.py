@@ -81,7 +81,7 @@ class TestCircuitBreakerIntegration:
 
         # Setup failed response
         mock_response = MagicMock()
-        mock_response.status = HTTPStatus.UNAUTHORIZED
+        mock_response.status = HTTPStatus.SERVICE_UNAVAILABLE
         mock_response.__aenter__ = AsyncMock(return_value=mock_response)
         mock_response.__aexit__ = AsyncMock(return_value=None)
         mock_session.post.return_value = mock_response
@@ -151,13 +151,13 @@ class TestExponentialBackoffIntegration:
 
         # Setup always-failing response
         mock_response = MagicMock()
-        mock_response.status = HTTPStatus.UNAUTHORIZED
+        mock_response.status = HTTPStatus.SERVICE_UNAVAILABLE
         mock_response.__aenter__ = AsyncMock(return_value=mock_response)
         mock_response.__aexit__ = AsyncMock(return_value=None)
         mock_session.post.return_value = mock_response
 
         # Attempt authentication - should fail after retries
-        with pytest.raises(AuthenticationError, match="Invalid credentials"):
+        with pytest.raises(AuthenticationError, match="status 503"):
             await handler.authenticate()
 
         # Should have attempted 3 times
@@ -356,7 +356,7 @@ class TestCombinedResiliencePatterns:
 
         # Setup always-failing response
         mock_response = MagicMock()
-        mock_response.status = HTTPStatus.UNAUTHORIZED
+        mock_response.status = HTTPStatus.SERVICE_UNAVAILABLE
         mock_response.__aenter__ = AsyncMock(return_value=mock_response)
         mock_response.__aexit__ = AsyncMock(return_value=None)
         mock_session.post.return_value = mock_response
@@ -390,7 +390,7 @@ class TestCombinedResiliencePatterns:
 
         # Open the circuit
         mock_response_fail = MagicMock()
-        mock_response_fail.status = HTTPStatus.UNAUTHORIZED
+        mock_response_fail.status = HTTPStatus.SERVICE_UNAVAILABLE
         mock_response_fail.__aenter__ = AsyncMock(return_value=mock_response_fail)
         mock_response_fail.__aexit__ = AsyncMock(return_value=None)
         mock_session.post.return_value = mock_response_fail

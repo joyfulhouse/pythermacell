@@ -9,14 +9,17 @@ from __future__ import annotations
 import base64
 import json
 from typing import TYPE_CHECKING, Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from aiohttp import ClientSession, web
 
 from pythermacell import (
     AuthenticationError,
+    CircuitBreaker,
+    CircuitState,
     CredentialsRejectedError,
+    ThermacellClient,
     ThermacellConnectionError,
     TransientAuthenticationError,
 )
@@ -35,7 +38,7 @@ if TYPE_CHECKING:
 PASSWORD = "s3cret-password-value"
 
 
-def _id_token(payload: dict[str, Any]) -> str:
+def _id_token(payload: object) -> str:
     body = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
     return f"header.{body}.sig"
 
@@ -140,6 +143,8 @@ class TestUnknownFailures:
             {"accesstoken": "access-2", "idtoken": _id_token({"custom:user_id": ""})},
             {"accesstoken": "access-2", "idtoken": 7},
             {"accesstoken": 7, "idtoken": GOOD_LOGIN["idtoken"]},
+            {"accesstoken": "access-2", "idtoken": _id_token(["user-1"])},
+            {"accesstoken": "access-2", "idtoken": _id_token("user-1")},
         ],
     )
     async def test_relogin_without_valid_identity_clears_previous_session(
@@ -315,3 +320,86 @@ async def test_undecodable_success_body_is_transient(aiohttp_client: Any) -> Non
     client = await _start(aiohttp_client, login)
     with pytest.raises(TransientAuthenticationError):
         await _handler(client).authenticate()
+
+
+class TestRejectionWithResilience:
+    """Backoff and the circuit breaker can't turn a rejection into something else."""
+
+    @staticmethod
+    def _sequence(*responses: tuple[int, object]) -> tuple[LoginHandler, list[int]]:
+        queue = list(responses)
+        seen: list[int] = []
+
+        async def login(_request: web.Request) -> web.Response:
+            status, body = queue.pop(0) if queue else (503, {})
+            seen.append(status)
+            return web.json_response(body, status=status)
+
+        return login, seen
+
+    async def test_rejection_is_not_retried_by_backoff(self, aiohttp_client: Any) -> None:
+        login, seen = self._sequence((401, {}), (503, {}), (503, {}))
+        client = await _start(aiohttp_client, login)
+        handler = _handler(client, backoff=ExponentialBackoff(base_delay=0.0, max_delay=0.0, max_retries=3))
+        with pytest.raises(CredentialsRejectedError):
+            await handler.authenticate()
+        # The password was sent once, and a later 503 can't replace the rejection.
+        assert seen == [401]
+
+    async def test_rejection_after_transient_retry_is_reported_as_rejection(self, aiohttp_client: Any) -> None:
+        login, seen = self._sequence((503, {}), (400, {"error_code": 101009}), (503, {}))
+        client = await _start(aiohttp_client, login)
+        handler = _handler(client, backoff=ExponentialBackoff(base_delay=0.0, max_delay=0.0, max_retries=3))
+        with pytest.raises(CredentialsRejectedError):
+            await handler.authenticate()
+        assert seen == [503, 400]
+
+    async def test_rejections_never_open_the_circuit_breaker(self, aiohttp_client: Any) -> None:
+        login, seen = self._sequence(*[(401, {})] * 5)
+        client = await _start(aiohttp_client, login)
+        breaker = CircuitBreaker(failure_threshold=2)
+        handler = _handler(client, circuit_breaker=breaker)
+        for _ in range(5):
+            with pytest.raises(CredentialsRejectedError):
+                await handler.authenticate()
+        assert breaker.state is CircuitState.CLOSED
+        assert breaker.failure_count == 0
+        assert seen == [401] * 5
+
+    async def test_transient_failures_still_open_the_circuit_breaker(self, aiohttp_client: Any) -> None:
+        login, _ = self._sequence((503, {}), (503, {}))
+        client = await _start(aiohttp_client, login)
+        breaker = CircuitBreaker(failure_threshold=2)
+        handler = _handler(client, circuit_breaker=breaker)
+        for _ in range(2):
+            with pytest.raises(TransientAuthenticationError):
+                await handler.authenticate()
+        assert breaker.state is CircuitState.OPEN
+
+    async def test_rejection_clears_the_previous_session(self, aiohttp_client: Any) -> None:
+        login, _ = self._sequence((200, GOOD_LOGIN), (401, {}))
+        client = await _start(aiohttp_client, login)
+        handler = _handler(client)
+        await handler.authenticate()
+        assert handler.is_authenticated()
+        with pytest.raises(CredentialsRejectedError):
+            await handler.authenticate(force=True)
+        assert (handler.access_token, handler.user_id, handler.last_authenticated_at) == (None, None, None)
+
+    async def test_repeated_rejection_is_never_masked_by_cached_membership(self, aiohttp_client: Any) -> None:
+        """#77 invariant with a breaker configured: no RuntimeError, no cached node list."""
+        login, _ = self._sequence(*[(401, {})] * 6)
+        client = await _start(aiohttp_client, login)
+        thermacell = ThermacellClient(
+            username="user@example.com",
+            password=PASSWORD,
+            base_url=str(client.make_url("/")).rstrip("/"),
+            session=client.session,
+            circuit_breaker=CircuitBreaker(failure_threshold=2),
+        )
+        # Simulate a session with a registered local transport and cached devices.
+        thermacell.api.local_transports["hub"] = MagicMock()
+        thermacell._devices["hub"] = MagicMock()
+        for _ in range(6):
+            with pytest.raises(CredentialsRejectedError):
+                await thermacell._get_node_ids()
