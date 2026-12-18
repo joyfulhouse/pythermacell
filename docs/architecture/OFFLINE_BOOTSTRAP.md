@@ -145,6 +145,7 @@ session:
 - A `LocalTransport.read()` succeeded and verified `config.node_id`, and the
   hub reported Security 2 **patch 1** during that read. The patch version is
   then pinned in the entry.
+- The user opted in for that config entry (see [Opt-In Flow](#opt-in-flow)).
 
 Security 0, Security 1 and Security 2 patch 0 are excluded for the reasons
 under [Threat Model](#threat-model). If supported hardware turns out to only
@@ -152,7 +153,6 @@ offer them, offline bootstrap stays unsupported for that hardware rather than
 relaxing this rule. Whether the existing *runtime* LAN transport should keep
 accepting them is a separate decision, tracked under
 [Open Questions](#open-questions-for-the-maintainer).
-- The user opted in for that config entry (see [Opt-In Flow](#opt-in-flow)).
 
 ### Schema (versioned)
 
@@ -198,6 +198,18 @@ default: an entry is **suspended** (kept, not used) once 30 days have passed
 since its last successful cloud reconciliation (`verified_at`). The next
 successful reconciliation reactivates it. Users may shorten this limit but not
 remove it. Suspended entries show up in diagnostics and a repair issue.
+
+A suspended entry doesn't keep its PoP forever. An entry that stays suspended
+for a second full age period (60 days by default since `verified_at`), for any
+reason including credential rejection, is **deleted**. A later bootstrap needs
+the cloud anyway, so this costs nothing that reconciliation couldn't restore.
+
+The age check uses the host's wall clock. An offline host without a reliable
+clock (no RTC, no NTP) can't measure age accurately, so the limit is
+best-effort. It bounds exposure on correctly configured hosts but isn't a
+security guarantee. A clock that moves backwards never extends an entry past
+its age as last measured. Implementations should persist the highest time
+observed and measure from it.
 
 ### Storage, Backups and Deletion (HA)
 
@@ -245,7 +257,9 @@ the "rejected" branch and suspend the catalog at exactly the moment it's
 needed. Phase 2 must add a distinct signal for explicit credential rejection
 (proposed: `CredentialsRejectedError(AuthenticationError)`, raised for login
 HTTP 401 and any vendor response documented to mean invalid credentials).
-Transient failures need a non-rejection type. Keeping them subclasses of
+Transient failures need a non-rejection type. The classification must survive
+every path, including `handle_auth_retry()`, which today re-wraps any
+reauthentication failure as a plain `AuthenticationError`. Keeping them subclasses of
 `AuthenticationError` would preserve compatibility for existing callers. HA
 then raises `ConfigEntryAuthFailed` only for rejection. Anything unknown is
 treated as transient for the catalog decision but never as success.
@@ -277,7 +291,8 @@ Local-first start:
 
 - Startup with rejected credentials: don't enter local-first mode. Start the
   HA reauth flow and leave entities unavailable. Keep the catalog suspended:
-  stored, but not used. A password change by the owner is an eviction signal,
+  stored, but not used, and deleted under the [catalog age](#catalog-age)
+  rule if reauth doesn't succeed in time. A password change by the owner is an eviction signal,
   so the catalog must not keep LAN control alive.
 - A rejected reauth mid-session unregisters the catalog-sourced transports for
   that session and starts reauth. This tightens today's behavior: nothing
@@ -333,8 +348,12 @@ Simulator (HTTP/protocol peers, as in `tests/test_local.py`):
 - Login 503, 429 and malformed JSON at startup with a valid catalog:
   local-first start, catalog **not** suspended. Login 401: reauth, catalog
   suspended.
+- Login 503 during a mid-session refresh (the `handle_auth_retry()` path):
+  surfaces as transient, transports and catalog stay active.
 - Catalog age: an entry older than the limit is suspended and reactivates
-  after a successful reconciliation.
+  after a successful reconciliation. An entry suspended past twice the limit
+  (including after credential rejection) is deleted. A clock moving backwards
+  doesn't extend an entry.
 - Offline shutdown: Off is confirmed only by operational-Off readback, never
   by a write acknowledgement or timeout.
 - Catalog with an unknown version, malformed data or another account: rejected
