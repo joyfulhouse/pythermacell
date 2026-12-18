@@ -269,6 +269,8 @@ and the companion [HA issue #33](https://github.com/joyfulhouse/thermacell_liv/i
   Offline mode must surface unavailable cloud-only operations honestly.
 
 Tracked follow-up: [secure offline bootstrap #76](https://github.com/joyfulhouse/pythermacell/issues/76).
+The proposed threat model, catalog, opt-in flow and gates are in
+[Offline bootstrap design](../architecture/OFFLINE_BOOTSTRAP.md); none of it is implemented.
 
 First obtain firmware/provisioning evidence for an advertised local service and
 repeat this spike, including LED restoration and denied-cloud local reads. Scope
