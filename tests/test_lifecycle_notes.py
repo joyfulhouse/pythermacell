@@ -355,3 +355,85 @@ async def test_command_queue_shutdown_propagates_callers_cancellation() -> None:
         gate.set()
         await queue.shutdown()
     assert queue._processor_task is None
+
+
+# ---------------------------------------------------------------------------
+# Client exit: every device is shut down; errors and cancellation are kept
+# ---------------------------------------------------------------------------
+
+
+def _queued_device(*, fails: BaseException | None = None) -> tuple[ThermacellDevice, AsyncMock]:
+    device = ThermacellDevice(api=_api(), state=_state())
+    queue = AsyncMock()
+    if fails is not None:
+        queue.shutdown.side_effect = fails
+    device._command_queue = queue
+    return device, queue
+
+
+async def test_device_shutdown_error_does_not_skip_later_devices() -> None:
+    first, _ = _queued_device(fails=RuntimeError("queue broke"))
+    second, second_queue = _queued_device()
+    client = ThermacellClient(username="u", password="p")
+    client._devices = {"one": first, "two": second}
+    client._api.__aexit__ = AsyncMock()  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match="queue broke"):
+        await client.__aexit__(None, None, None)
+    second_queue.shutdown.assert_awaited_once()
+    client._api.__aexit__.assert_awaited_once()
+
+
+async def test_first_device_error_wins_and_later_errors_are_logged(caplog: pytest.LogCaptureFixture) -> None:
+    first, _ = _queued_device(fails=RuntimeError("first"))
+    second, _ = _queued_device(fails=ValueError("second"))
+    client = ThermacellClient(username="u", password="p")
+    client._devices = {"one": first, "two": second}
+    client._api.__aexit__ = AsyncMock(side_effect=OSError("api"))  # type: ignore[method-assign]
+    with caplog.at_level(logging.ERROR, logger="pythermacell.client"), pytest.raises(RuntimeError, match="first"):
+        await client.__aexit__(None, None, None)
+    logged = [type(r.exc_info[1]).__name__ for r in caplog.records if r.exc_info]  # type: ignore[index]
+    assert logged == ["ValueError", "OSError"]
+
+
+async def test_cancellation_survives_api_exit_error() -> None:
+    """(2): an error from api.__aexit__ must not replace a caught cancellation."""
+    device, running, gate = _slow_to_stop_device()
+    client = ThermacellClient(username="u", password="p")
+    client._devices = {"hub": device}
+    client._api.__aexit__ = AsyncMock(side_effect=RuntimeError("api"))  # type: ignore[method-assign]
+    await device.start_auto_refresh(interval=0)
+    await running.wait()
+    exiting = asyncio.ensure_future(client.__aexit__(None, None, None))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    asyncio.get_running_loop().call_later(0.2, gate.set)
+    exiting.cancel()
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await exiting
+        client._api.__aexit__.assert_awaited_once()
+    finally:
+        gate.set()
+        await device.stop_auto_refresh()
+
+
+async def test_cancellation_wins_over_device_error(caplog: pytest.LogCaptureFixture) -> None:
+    slow, running, gate = _slow_to_stop_device()
+    broken, _ = _queued_device(fails=RuntimeError("queue broke"))
+    client = ThermacellClient(username="u", password="p")
+    client._devices = {"slow": slow, "broken": broken}
+    client._api.__aexit__ = AsyncMock()  # type: ignore[method-assign]
+    await slow.start_auto_refresh(interval=0)
+    await running.wait()
+    exiting = asyncio.ensure_future(client.__aexit__(None, None, None))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    asyncio.get_running_loop().call_later(0.2, gate.set)
+    exiting.cancel()
+    try:
+        with caplog.at_level(logging.ERROR, logger="pythermacell.client"), pytest.raises(asyncio.CancelledError):
+            await exiting
+        assert any(r.exc_info and isinstance(r.exc_info[1], RuntimeError) for r in caplog.records)
+    finally:
+        gate.set()
+        await slow.stop_auto_refresh()

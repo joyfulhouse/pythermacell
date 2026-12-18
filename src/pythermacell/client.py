@@ -175,6 +175,9 @@ class ThermacellClient:
         """Exit the context manager.
 
         Shuts down all devices (stops auto-refresh and command queues) and closes the API client.
+        Every device is shut down and the API client is always exited, even if
+        one step fails or the exit is cancelled. A cancellation is re-raised
+        first; otherwise the first error is raised and later ones are logged.
 
         Args:
             exc_type: Exception type if an exception occurred.
@@ -187,19 +190,33 @@ class ThermacellClient:
         for device in devices:
             device._request_stop_auto_refresh()
         cancelled: asyncio.CancelledError | None = None
+        errors: list[Exception] = []
         try:
-            # Shutdown all devices (stops auto-refresh and command queues)
+            # Shutdown all devices (stops auto-refresh and command queues).
+            # A failure or cancellation on one device doesn't skip the others.
             for device in devices:
                 try:
                     await device.shutdown()
                 except asyncio.CancelledError as exc:
-                    # Finish shutting down the other devices, then re-raise.
-                    cancelled = exc
+                    cancelled = cancelled or exc
+                except Exception as exc:
+                    errors.append(exc)
         finally:
-            # Exit API context (closes owned sessions) even if shutdown is cancelled
-            await self._api.__aexit__(exc_type, exc_val, exc_tb)
+            # Exit API context (closes owned sessions) even if shutdown failed
+            try:
+                await self._api.__aexit__(exc_type, exc_val, exc_tb)
+            except asyncio.CancelledError as exc:
+                cancelled = cancelled or exc
+            except Exception as exc:
+                errors.append(exc)
+        # A cancellation wins; then the first error. Nothing is dropped silently.
+        suppressed = errors if cancelled is not None else errors[1:]
+        for error in suppressed:
+            _LOGGER.error("Error during client shutdown (not raised)", exc_info=error)
         if cancelled is not None:
             raise cancelled
+        if errors:
+            raise errors[0]
 
     async def _get_node_ids(self) -> list[str]:
         """Return account node IDs, using cached membership only during cloud outages.

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `ThermacellClient.__aexit__` shuts down every device and always exits the
+  API client even if one device's shutdown raises; it then raises the first
+  error and logs any others. Before, a failing device skipped the command-queue
+  shutdown of every later device.
+- A cancellation caught during `ThermacellClient.__aexit__` is no longer
+  replaced by an error from exiting the API client; the cancellation is
+  re-raised and the error is logged.
+
 ## [0.4.0b3] - 2026-12-18
 
 Pre-release. Lifecycle and logging follow-ups to 0.4.0b2. No local-control or
