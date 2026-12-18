@@ -181,13 +181,25 @@ class ThermacellClient:
             exc_val: Exception value if an exception occurred.
             exc_tb: Exception traceback if an exception occurred.
         """
+        devices = list(self._devices.values())
+        # Cancel every poller up front, so none survives even if this exit is
+        # cancelled part-way through and the session below gets closed.
+        for device in devices:
+            device._request_stop_auto_refresh()
+        cancelled: asyncio.CancelledError | None = None
         try:
             # Shutdown all devices (stops auto-refresh and command queues)
-            for device in self._devices.values():
-                await device.shutdown()
+            for device in devices:
+                try:
+                    await device.shutdown()
+                except asyncio.CancelledError as exc:
+                    # Finish shutting down the other devices, then re-raise.
+                    cancelled = exc
         finally:
             # Exit API context (closes owned sessions) even if shutdown is cancelled
             await self._api.__aexit__(exc_type, exc_val, exc_tb)
+        if cancelled is not None:
+            raise cancelled
 
     async def _get_node_ids(self) -> list[str]:
         """Return account node IDs, using cached membership only during cloud outages.

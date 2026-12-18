@@ -18,7 +18,8 @@ offline-startup behavior changes.
   `CancelledError` in a task nobody cancelled. A caller that was itself
   cancelled still gets `CancelledError`.
 - Auto-refresh logs an unexpected error with its traceback once per run of
-  consecutive errors, then at DEBUG, and logs at INFO when polling recovers.
+  consecutive errors (and again whenever the exception type changes), then at
+  DEBUG, and logs at INFO when a refresh next succeeds.
 - Auto-refresh notifies listeners when it stops on a credential rejection
   (`auto_refresh_error` is set before the call).
 
@@ -27,7 +28,10 @@ offline-startup behavior changes.
   no longer swallows a cancellation of its caller.
 - `ThermacellDevice.shutdown()` shuts down the command queue, and
   `ThermacellClient.__aexit__` exits the API (closing owned sessions), even if
-  stopping auto-refresh is cancelled.
+  stopping auto-refresh is cancelled. `ThermacellClient.__aexit__` cancels
+  every device's poller up front and finishes shutting down every device
+  before re-raising a cancellation, so no poller outlives the closed session.
+- Concurrent `start_auto_refresh()` calls no longer orphan a poller.
 
 ## [0.4.0b2] - 2026-12-18
 

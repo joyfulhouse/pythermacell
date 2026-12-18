@@ -787,8 +787,11 @@ class ThermacellDevice:
             # Listeners will be notified on each refresh
             ```
         """
-        # Stop existing task if running
-        await self.stop_auto_refresh()
+        # Stop existing task if running. Loop because a concurrent call may
+        # have started a new poller while this one waited; there is no await
+        # between the final check and creating the task, so one poller remains.
+        while self._auto_refresh_task is not None:
+            await self.stop_auto_refresh()
 
         self._auto_refresh_interval = interval
         self._auto_refresh_error = None
@@ -804,6 +807,11 @@ class ThermacellDevice:
         `start_auto_refresh()`.
         """
         return self._auto_refresh_error
+
+    def _request_stop_auto_refresh(self) -> None:
+        """Cancel the auto-refresh task without waiting for it to finish."""
+        if self._auto_refresh_task is not None:
+            self._auto_refresh_task.cancel()
 
     async def stop_auto_refresh(self) -> None:
         """Stop automatic background polling.
@@ -849,9 +857,14 @@ class ThermacellDevice:
         if self._command_queue is not None:
             await self._command_queue.flush()
 
-    def _log_auto_refresh_error(self, exc: Exception, consecutive: int) -> None:
-        """Log an unexpected auto-refresh error: full traceback once per run of errors."""
-        if consecutive == 1:
+    def _log_auto_refresh_error(self, exc: Exception, consecutive: int, *, new_kind: bool) -> None:
+        """Log an unexpected auto-refresh error.
+
+        The full traceback is logged for the first error after a successful
+        refresh and whenever the exception type changes; repeats of the same
+        type are logged at DEBUG.
+        """
+        if consecutive == 1 or new_kind:
             _LOGGER.error("Auto-refresh failed for device %s", self.node_id, exc_info=exc)
         else:
             _LOGGER.debug(
@@ -866,7 +879,8 @@ class ThermacellDevice:
 
         This runs until cancelled by stop_auto_refresh().
         """
-        errors = 0  # consecutive unexpected errors
+        errors = 0  # consecutive unexpected errors since the last successful refresh
+        last_error: type[Exception] | None = None
         try:
             while True:
                 await asyncio.sleep(self._auto_refresh_interval)
@@ -886,13 +900,15 @@ class ThermacellDevice:
                     # An unexpected error must not end the loop silently, and
                     # must not resurface from stop_auto_refresh()/shutdown().
                     errors += 1
-                    self._log_auto_refresh_error(exc, errors)
+                    self._log_auto_refresh_error(exc, errors, new_kind=type(exc) is not last_error)
+                    last_error = type(exc)
                     continue
-                if errors:
+                if success and errors:
                     _LOGGER.info(
                         "Auto-refresh for device %s recovered after %d consecutive errors", self.node_id, errors
                     )
                     errors = 0
+                    last_error = None
                 if not success:
                     _LOGGER.warning("Auto-refresh failed for device %s", self.node_id)
         except asyncio.CancelledError:
