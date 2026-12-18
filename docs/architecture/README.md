@@ -10,6 +10,7 @@ System architecture and design patterns for pythermacell library.
 |----------|-------------|--------|
 | [AUTHENTICATION.md](AUTHENTICATION.md) | Authentication flow, JWT token management, session handling | ✅ Complete |
 | [RESILIENCE.md](RESILIENCE.md) | Circuit breaker, exponential backoff, rate limiting patterns | ✅ Complete |
+| [OFFLINE_BOOTSTRAP.md](OFFLINE_BOOTSTRAP.md) | Threat model, credential storage, opt-in and fallback for offline restart (#76) | 📝 Proposed, gated on hardware evidence |
 
 ---
 

@@ -15,6 +15,7 @@ Documentation for pythermacell — a Python client for Thermacell IoT devices.
 | [architecture/README.md](architecture/README.md) | System design and components |
 | [architecture/AUTHENTICATION.md](architecture/AUTHENTICATION.md) | JWT authentication flow |
 | [architecture/RESILIENCE.md](architecture/RESILIENCE.md) | Circuit breaker, backoff, rate limiting |
+| [architecture/OFFLINE_BOOTSTRAP.md](architecture/OFFLINE_BOOTSTRAP.md) | Proposed (not implemented) secure offline bootstrap design, #76 |
 
 ## API Reference
 
