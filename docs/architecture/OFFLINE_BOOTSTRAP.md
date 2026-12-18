@@ -267,14 +267,13 @@ documented invalid-credentials response (HTTP 400, code 101009), and
 `TransientAuthenticationError(AuthenticationError)` for 429, 5xx and a
 malformed JSON body. The classification survives the authentication paths:
 `handle_auth_retry()` keeps the class, backoff never retries a rejection (so a
-later transient attempt can't replace it), and a rejection never counts
-toward the circuit breaker (so it can't turn into the breaker's
-`RuntimeError`, which cached membership could mask). It does **not** yet
-survive `ThermacellDevice.refresh()`, `refresh_all()` or auto-refresh, which
-collapse any exception (rejection included) to `False`; Phase 2 must not rely
-on those paths for the rejection signal. Concurrent `authenticate()` callers
-can each send a rejected password, because the lock doesn't re-check
-`needs_reauthentication()`. These two gaps are open Phase 2 items. The new classes are subclasses of
+later transient attempt can't replace it), and a rejection is never recorded
+as a circuit breaker failure (so it can't turn into the breaker's
+`RuntimeError`, which cached membership could mask; since 0.4.0b2 it is
+recorded as a success, because the service answered). Since 0.4.0b2 it also
+survives `ThermacellDevice.refresh()`, `refresh_all()` and auto-refresh
+(which stops and records the rejection), and concurrent callers share one
+login attempt, so a rejected password is sent once. The new classes are subclasses of
 `AuthenticationError`, so existing callers are unaffected. HA should then
 raise `ConfigEntryAuthFailed` only for rejection (Phase 3). Anything unknown
 (a plain `AuthenticationError`) is treated as transient for the catalog

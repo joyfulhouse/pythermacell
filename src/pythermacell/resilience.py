@@ -18,6 +18,11 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 
+def _utcnow() -> datetime:
+    """Return the current UTC time (the circuit breaker's default clock)."""
+    return datetime.now(UTC)
+
+
 class CircuitState(Enum):
     """Circuit breaker states."""
 
@@ -110,6 +115,8 @@ class CircuitBreaker:
         recovery_timeout: float = 60.0,
         success_threshold: int = 2,
         monitored_exceptions: tuple[type[Exception], ...] = (Exception,),
+        *,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         """Initialize circuit breaker.
 
@@ -118,6 +125,9 @@ class CircuitBreaker:
             recovery_timeout: Seconds before attempting recovery.
             success_threshold: Consecutive successes to close circuit from half-open.
             monitored_exceptions: Exception types to monitor.
+            clock: Optional callable returning the current aware datetime. Defaults
+                to `datetime.now(UTC)`. Inject one to make recovery timing
+                deterministic (for example in tests).
         """
         self.config = CircuitBreakerConfig(
             failure_threshold=failure_threshold,
@@ -130,6 +140,7 @@ class CircuitBreaker:
         self._success_count = 0
         self._last_failure_time: datetime | None = None
         self._opened_at: datetime | None = None
+        self._clock: Callable[[], datetime] = clock if clock is not None else _utcnow
 
     @property
     def state(self) -> CircuitState:
@@ -150,7 +161,7 @@ class CircuitBreaker:
     def _update_state(self) -> None:
         """Update circuit state based on recovery timeout."""
         if self._state == CircuitState.OPEN and self._opened_at is not None:
-            time_open = (datetime.now(UTC) - self._opened_at).total_seconds()
+            time_open = (self._clock() - self._opened_at).total_seconds()
             if time_open >= self.config.recovery_timeout:
                 _LOGGER.info("Circuit breaker entering HALF_OPEN state for recovery test")
                 self._state = CircuitState.HALF_OPEN
@@ -195,13 +206,13 @@ class CircuitBreaker:
         if not isinstance(exception, self.config.monitored_exceptions):
             return
 
-        self._last_failure_time = datetime.now(UTC)
+        self._last_failure_time = self._clock()
 
         if self._state == CircuitState.HALF_OPEN:
             # Any failure in half-open immediately opens circuit
             _LOGGER.warning("Circuit breaker opening after failure in HALF_OPEN state")
             self._state = CircuitState.OPEN
-            self._opened_at = datetime.now(UTC)
+            self._opened_at = self._clock()
             self._failure_count += 1
             self._success_count = 0
 
@@ -215,7 +226,7 @@ class CircuitBreaker:
                     self._failure_count,
                 )
                 self._state = CircuitState.OPEN
-                self._opened_at = datetime.now(UTC)
+                self._opened_at = self._clock()
 
     def reset(self) -> None:
         """Reset circuit breaker to closed state."""

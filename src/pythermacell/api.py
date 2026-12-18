@@ -148,12 +148,13 @@ class ThermacellAPI:
             exc_val: Exception value if an exception occurred.
             exc_tb: Exception traceback if an exception occurred.
         """
-        # Exit auth handler context
-        await self._auth_handler.__aexit__(exc_type, exc_val, exc_tb)
-
-        # Close session if we own it
-        if self._owns_session and self._session is not None:
-            await self._session.close()
+        try:
+            # Exit auth handler context
+            await self._auth_handler.__aexit__(exc_type, exc_val, exc_tb)
+        finally:
+            # Close session if we own it, even if exiting the handler is cancelled
+            if self._owns_session and self._session is not None:
+                await self._session.close()
 
     @overload
     async def request(

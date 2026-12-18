@@ -21,7 +21,7 @@ from pythermacell.const import (
     LED_HUE_MAX,
     LED_HUE_MIN,
 )
-from pythermacell.exceptions import InvalidParameterError
+from pythermacell.exceptions import CredentialsRejectedError, InvalidParameterError
 from pythermacell.parsers import get_power_parameter_name, parse_device_state
 from pythermacell.queue import CommandQueue
 from pythermacell.services import HubServices
@@ -34,6 +34,19 @@ if TYPE_CHECKING:
     from pythermacell.models import DeviceState
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def _first_failure(results: list[Any]) -> BaseException | None:
+    """Return the first exception among gathered results, if any.
+
+    Raises:
+        CredentialsRejectedError: If any result is a credential rejection.
+            Rejected credentials must surface, never collapse into False.
+    """
+    for result in results:
+        if isinstance(result, CredentialsRejectedError):
+            raise result
+    return next((result for result in results if isinstance(result, BaseException)), None)
 
 
 class ThermacellDevice:
@@ -136,6 +149,7 @@ class ThermacellDevice:
 
         # Auto-refresh task
         self._auto_refresh_task: asyncio.Task[None] | None = None
+        self._auto_refresh_error: CredentialsRejectedError | None = None
         self._auto_refresh_interval: int = 60  # Default 60 seconds
 
         # Command queue for rate limiting and coalescing
@@ -619,7 +633,12 @@ class ThermacellDevice:
                 refreshes. Config data (model, firmware, serial) rarely changes.
 
         Returns:
-            True if successful, False otherwise.
+            True if successful, False otherwise (including transient and
+            unclassified authentication failures).
+
+        Raises:
+            CredentialsRejectedError: If the cloud rejected the credentials while
+                refreshing. It is never reported as False.
         """
         if self.node_id in self._api.local_transports and (snapshot := await self._api.read_local(self.node_id)):
             config, params = snapshot
@@ -653,10 +672,9 @@ class ThermacellDevice:
         if config_result is not None:
             results_to_check.append(config_result)
 
-        for result in results_to_check:
-            if isinstance(result, Exception):
-                _LOGGER.error("Error refreshing device %s: %s", self.node_id, result)
-                return False
+        if (failure := _first_failure(results_to_check)) is not None:
+            _LOGGER.error("Error refreshing device %s: %s", self.node_id, failure)
+            return False
 
         # Unpack results (we know they're tuples now)
         params_status, params_data = cast("tuple[int, dict[str, Any] | None]", params_result)
@@ -774,8 +792,19 @@ class ThermacellDevice:
         await self.stop_auto_refresh()
 
         self._auto_refresh_interval = interval
+        self._auto_refresh_error = None
         self._auto_refresh_task = asyncio.create_task(self._auto_refresh_loop())
         _LOGGER.debug("Started auto-refresh for device %s (interval: %ds)", self.node_id, interval)
+
+    @property
+    def auto_refresh_error(self) -> CredentialsRejectedError | None:
+        """The credential rejection that stopped auto-refresh, if any.
+
+        Auto-refresh stops on the first `CredentialsRejectedError` instead of
+        polling with rejected credentials. This is reset by
+        `start_auto_refresh()`.
+        """
+        return self._auto_refresh_error
 
     async def stop_auto_refresh(self) -> None:
         """Stop automatic background polling.
@@ -817,7 +846,21 @@ class ThermacellDevice:
         try:
             while True:
                 await asyncio.sleep(self._auto_refresh_interval)
-                success = await self.refresh()
+                try:
+                    success = await self.refresh()
+                except asyncio.CancelledError:
+                    raise
+                except CredentialsRejectedError as exc:
+                    # Stop polling: every further poll would re-send rejected
+                    # credentials. Keep the error visible for the caller.
+                    self._auto_refresh_error = exc
+                    _LOGGER.error("Auto-refresh stopped for device %s: credentials were rejected", self.node_id)  # noqa: TRY400
+                    return
+                except Exception:
+                    # An unexpected error must not end the loop silently, and
+                    # must not resurface from stop_auto_refresh()/shutdown().
+                    _LOGGER.exception("Auto-refresh failed for device %s", self.node_id)
+                    continue
                 if not success:
                     _LOGGER.warning("Auto-refresh failed for device %s", self.node_id)
         except asyncio.CancelledError:
