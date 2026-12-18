@@ -275,3 +275,65 @@ def test_breaker_uses_injected_clock() -> None:
     assert breaker.state is CircuitState.OPEN
     clock.advance(0.001)
     assert breaker.state is CircuitState.HALF_OPEN
+
+
+# ---------------------------------------------------------------------------
+# Review follow-ups on #90
+# ---------------------------------------------------------------------------
+
+
+async def test_exit_cancels_orphaned_flight(aiohttp_client: Any) -> None:
+    client, posts, release = await _gated_login(aiohttp_client, 200, GOOD_LOGIN)
+    handler = _handler(client)
+    waiter = asyncio.ensure_future(handler.authenticate())
+    await _wait_until(lambda: posts)
+    flight = handler._auth_flight
+    assert flight is not None
+    waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+    assert not flight.done()  # the shared attempt outlives its cancelled waiter
+    await handler.__aexit__(None, None, None)
+    assert flight.cancelled()
+    release.set()
+
+
+async def test_auto_refresh_survives_unexpected_error_and_shutdown_does_not_raise() -> None:
+    calls = 0
+    recovered = asyncio.Event()
+
+    async def refresh(*, skip_config: bool = False) -> bool:
+        del skip_config
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            msg = "unexpected"
+            raise ValueError(msg)
+        recovered.set()
+        return True
+
+    device = ThermacellDevice(api=_api(), state=_state())
+    device.refresh = refresh  # type: ignore[method-assign]
+    await device.start_auto_refresh(interval=0)
+    async with asyncio.timeout(5):
+        await recovered.wait()
+    assert device.auto_refresh_error is None
+    await device.shutdown()  # must not raise
+
+
+async def test_rejection_in_closed_state_resets_failure_count(aiohttp_client: Any) -> None:
+    statuses = [503, 503, 401, 503, 503]
+
+    async def login(_request: web.Request) -> web.Response:
+        return web.json_response({}, status=statuses.pop(0))
+
+    app = web.Application()
+    app.router.add_post("/v1/login2", login)
+    client = await aiohttp_client(app)
+    breaker = CircuitBreaker(failure_threshold=3, clock=FakeClock())
+    handler = _handler(client, circuit_breaker=breaker)
+    for _ in range(5):
+        with pytest.raises((TransientAuthenticationError, CredentialsRejectedError)):
+            await handler.authenticate()
+    assert breaker.state is CircuitState.CLOSED
+    assert breaker.failure_count == 2

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import json
 import logging
 from datetime import UTC, datetime
@@ -187,13 +188,20 @@ class AuthenticationHandler:
     ) -> None:
         """Exit the context manager.
 
-        Closes the session if it was created by this handler.
+        Cancels a login still in flight (for example one whose callers were
+        all cancelled while it waits in backoff), then closes the session if it
+        was created by this handler.
 
         Args:
             exc_type: Exception type if an exception occurred.
             exc_val: Exception value if an exception occurred.
             exc_tb: Exception traceback if an exception occurred.
         """
+        flight = self._auth_flight
+        if flight is not None and not flight.done():
+            flight.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await flight
         if self._owns_session and self._session is not None:
             await self._session.close()
 
@@ -281,6 +289,9 @@ class AuthenticationHandler:
 
         Concurrent calls share one login attempt (single flight): the password
         is sent once and every caller receives the same result or exception.
+        A call made while an attempt is in flight joins it even with
+        `force=True`; it does not start a second login with credentials
+        changed in the meantime.
 
         Args:
             force: If True, always authenticate even if tokens appear valid.

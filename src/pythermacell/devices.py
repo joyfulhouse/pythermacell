@@ -848,12 +848,19 @@ class ThermacellDevice:
                 await asyncio.sleep(self._auto_refresh_interval)
                 try:
                     success = await self.refresh()
+                except asyncio.CancelledError:
+                    raise
                 except CredentialsRejectedError as exc:
                     # Stop polling: every further poll would re-send rejected
                     # credentials. Keep the error visible for the caller.
                     self._auto_refresh_error = exc
                     _LOGGER.error("Auto-refresh stopped for device %s: credentials were rejected", self.node_id)  # noqa: TRY400
                     return
+                except Exception:
+                    # An unexpected error must not end the loop silently, and
+                    # must not resurface from stop_auto_refresh()/shutdown().
+                    _LOGGER.exception("Auto-refresh failed for device %s", self.node_id)
+                    continue
                 if not success:
                     _LOGGER.warning("Auto-refresh failed for device %s", self.node_id)
         except asyncio.CancelledError:

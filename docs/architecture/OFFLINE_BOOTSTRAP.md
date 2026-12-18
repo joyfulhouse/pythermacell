@@ -267,9 +267,10 @@ documented invalid-credentials response (HTTP 400, code 101009), and
 `TransientAuthenticationError(AuthenticationError)` for 429, 5xx and a
 malformed JSON body. The classification survives the authentication paths:
 `handle_auth_retry()` keeps the class, backoff never retries a rejection (so a
-later transient attempt can't replace it), and a rejection never counts
-toward the circuit breaker (so it can't turn into the breaker's
-`RuntimeError`, which cached membership could mask). Since 0.4.0b2 it also
+later transient attempt can't replace it), and a rejection is never recorded
+as a circuit breaker failure (so it can't turn into the breaker's
+`RuntimeError`, which cached membership could mask; since 0.4.0b2 it is
+recorded as a success, because the service answered). Since 0.4.0b2 it also
 survives `ThermacellDevice.refresh()`, `refresh_all()` and auto-refresh
 (which stops and records the rejection), and concurrent callers share one
 login attempt, so a rejected password is sent once. The new classes are subclasses of

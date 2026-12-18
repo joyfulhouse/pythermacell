@@ -306,14 +306,18 @@ A `CredentialsRejectedError` is raised on the first attempt: a configured
 `CircuitBreaker` failure, so repeated rejections keep raising
 `CredentialsRejectedError` instead of the breaker's `RuntimeError`. Because the
 service did answer, it counts as a success for the breaker (since 0.4.0b2): a
-HALF_OPEN probe that gets a rejection can close the breaker. It also clears the
-stored tokens. Transient and unclassified failures are retried and counted as
+HALF_OPEN probe that gets a rejection can close the breaker, and in the CLOSED
+state a rejection resets the consecutive-failure count (so 503, 503, 401, 503,
+503 at threshold 3 stays CLOSED). It also clears the stored tokens. Transient and unclassified failures are retried and counted as
 before.
 
 Since 0.4.0b2, concurrent `authenticate()`, `force_reauthenticate()` and
 `handle_auth_retry()` callers share one login attempt (single flight): the
 password is sent once and every caller gets the same result or exception. A
-cancelled caller stops waiting without cancelling the shared attempt.
+cancelled caller stops waiting without cancelling the shared attempt; leaving
+the handler's context cancels an attempt still in flight. A caller that joins
+an in-flight attempt (even with `force=True`) shares its credentials: changing
+`handler.password` during a flight takes effect on the next attempt.
 
 A rejection also surfaces from device polling: `ThermacellDevice.refresh()`
 and `ThermacellClient.refresh_all()` raise `CredentialsRejectedError` instead

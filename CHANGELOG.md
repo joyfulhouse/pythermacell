@@ -26,13 +26,18 @@ evidence).
   `start_auto_refresh()`).
 - A credential rejection counts as a success for the `CircuitBreaker` (the
   service answered): a HALF_OPEN probe that is rejected can close the breaker
-  instead of leaving it HALF_OPEN. It is still never counted as a failure.
+  instead of leaving it HALF_OPEN. It is still never counted as a failure. In
+  the CLOSED state it resets the consecutive-failure count.
 
 ### Fixed
 - Concurrent `authenticate()` / `force_reauthenticate()` /
   `handle_auth_retry()` callers now share one login attempt (single flight).
   Before, each caller sent its own login, so N concurrent callers re-sent a
-  rejected password N times (and also logged in N times on success).
+  rejected password N times (and also logged in N times on success). Leaving
+  the handler's context cancels an attempt still in flight.
+- Auto-refresh no longer ends silently on an unexpected `refresh()` error, and
+  that error no longer resurfaces from `stop_auto_refresh()`/`shutdown()` (and
+  so from `ThermacellClient.__aexit__`); it is logged and polling continues.
 
 ### Added
 - `CircuitBreaker(..., clock=...)`: optional injected time source (defaults to
