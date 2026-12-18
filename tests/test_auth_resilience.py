@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import asyncio
+from datetime import UTC, datetime, timedelta
 from http import HTTPStatus
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
@@ -377,7 +377,9 @@ class TestCombinedResiliencePatterns:
 
     async def test_backoff_with_circuit_breaker_half_open(self, mock_session: ClientSession) -> None:
         """Test backoff behavior when circuit breaker is in half-open state."""
-        breaker = CircuitBreaker(failure_threshold=1, recovery_timeout=0.1, success_threshold=1)
+        # Injected clock: recovery timing is deterministic, with no real sleep.
+        now = [datetime(2026, 1, 1, tzinfo=UTC)]
+        breaker = CircuitBreaker(failure_threshold=1, recovery_timeout=30.0, success_threshold=1, clock=lambda: now[0])
         backoff = ExponentialBackoff(base_delay=0.01, max_retries=2)
 
         handler = AuthenticationHandler(
@@ -401,7 +403,9 @@ class TestCombinedResiliencePatterns:
         assert breaker.state.value == "open"
 
         # Wait for recovery timeout
-        await asyncio.sleep(0.15)
+        now[0] += timedelta(seconds=29.999)
+        assert breaker.state.value == "open"
+        now[0] += timedelta(seconds=0.001)
         assert breaker.state.value == "half_open"
 
         # Setup successful response

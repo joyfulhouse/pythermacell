@@ -147,6 +147,7 @@ class AuthenticationHandler:
         self._session = session
         self._owns_session = session is None
         self._auth_lock = asyncio.Lock()
+        self._auth_flight: asyncio.Task[bool] | None = None
         self._on_session_updated = on_session_updated
         self._auth_lifetime_seconds = auth_lifetime_seconds
         self._circuit_breaker = circuit_breaker
@@ -273,10 +274,13 @@ class AuthenticationHandler:
         - Exponential backoff will retry failed attempts with delays
         - Rate limiter will respect 429 Retry-After headers
 
-        A `CredentialsRejectedError` is never retried and never counted toward
-        the circuit breaker. It clears the stored authentication state and is
-        raised on the first attempt, so a later attempt can't replace it with
-        a transient error.
+        A `CredentialsRejectedError` is never retried and never counted as a
+        circuit breaker failure (it counts as a service response). It clears
+        the stored authentication state and is raised on the first attempt,
+        so a later attempt can't replace it with a transient error.
+
+        Concurrent calls share one login attempt (single flight): the password
+        is sent once and every caller receives the same result or exception.
 
         Args:
             force: If True, always authenticate even if tokens appear valid.
@@ -305,11 +309,40 @@ class AuthenticationHandler:
             _LOGGER.debug("Skipping authentication - valid tokens already exist")
             return True
 
-        # Check circuit breaker before attempting
-        if self._circuit_breaker is not None and not self._circuit_breaker.can_execute():
-            msg = "Circuit breaker is open - authentication requests are blocked"
-            raise RuntimeError(msg)
+        # Single flight: concurrent callers share one in-flight login instead
+        # of each sending the password. A caller that is cancelled stops
+        # waiting, but the shared attempt still completes for the others.
+        flight = self._auth_flight
+        if flight is None or flight.done():
+            # Check circuit breaker before starting a new attempt
+            if self._circuit_breaker is not None and not self._circuit_breaker.can_execute():
+                msg = "Circuit breaker is open - authentication requests are blocked"
+                raise RuntimeError(msg)
+            flight = asyncio.get_running_loop().create_task(self._authenticate_with_retries())
+            self._auth_flight = flight
+            flight.add_done_callback(self._finish_auth_flight)
+        return await asyncio.shield(flight)
 
+    def _finish_auth_flight(self, flight: asyncio.Task[bool]) -> None:
+        """Forget a finished shared login and mark its outcome as retrieved."""
+        if self._auth_flight is flight:
+            self._auth_flight = None
+        if not flight.cancelled():
+            # Every waiter re-raises the exception itself; retrieving it here
+            # only avoids "exception was never retrieved" when all waiters
+            # were cancelled.
+            flight.exception()
+
+    async def _authenticate_with_retries(self) -> bool:
+        """Run one login with the configured backoff (the shared single flight).
+
+        Raises:
+            CredentialsRejectedError: If the credentials were rejected.
+            TransientAuthenticationError: If the login could not complete.
+            AuthenticationError: For any other login failure.
+            ThermacellTimeoutError: If the request times out.
+            ThermacellConnectionError: If a connection error occurs.
+        """
         async with self._auth_lock:
             # Determine max retries from backoff config
             max_attempts = 1
@@ -331,10 +364,14 @@ class AuthenticationHandler:
                 except CredentialsRejectedError:
                     # A rejection is an answer, not a service failure. Don't
                     # retry it (re-sending a rejected password helps nothing
-                    # and can lock the account), don't count it toward the
-                    # circuit breaker (an open breaker would hide it behind a
-                    # RuntimeError), and drop the session it invalidates.
+                    # and can lock the account), never count it as a circuit
+                    # breaker failure (an open breaker would hide it behind a
+                    # RuntimeError), and drop the session it invalidates. For
+                    # the breaker it is evidence the service responds, so it
+                    # is recorded as a success (a HALF_OPEN probe can close).
                     self.clear_authentication()
+                    if self._circuit_breaker is not None:
+                        self._circuit_breaker.record_success()
                     raise
 
                 except (AuthenticationError, ThermacellTimeoutError, ThermacellConnectionError) as exc:

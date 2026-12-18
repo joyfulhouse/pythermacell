@@ -68,7 +68,9 @@ CircuitBreaker(
     failure_threshold: int = 5,           # Failures before opening
     recovery_timeout: float = 60.0,       # Seconds before trying half-open
     success_threshold: int = 2,           # Successes needed to close
-    monitored_exceptions: tuple = (Exception,)  # Which exceptions to monitor
+    monitored_exceptions: tuple = (Exception,),  # Which exceptions to monitor
+    *,
+    clock: Callable[[], datetime] | None = None,  # Injected time source (default: datetime.now(UTC))
 )
 ```
 

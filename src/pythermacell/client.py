@@ -15,7 +15,7 @@ from pythermacell.api import ThermacellAPI
 from pythermacell.auth import AuthenticationHandler
 from pythermacell.const import DEFAULT_BASE_URL
 from pythermacell.devices import ThermacellDevice
-from pythermacell.exceptions import AuthenticationError, DeviceError
+from pythermacell.exceptions import AuthenticationError, CredentialsRejectedError, DeviceError
 from pythermacell.models import DeviceState, Group
 from pythermacell.parsers import parse_device_state
 
@@ -334,14 +334,22 @@ class ThermacellClient:
         """Refresh state for all cached devices.
 
         This is useful for periodic polling when not using auto-refresh.
+        Every device is refreshed even if one fails.
+
+        Raises:
+            CredentialsRejectedError: If the credentials were rejected while
+                refreshing any device. Other failures are not raised.
         """
         if not self._devices:
             return
 
-        await asyncio.gather(
+        results = await asyncio.gather(
             *[device.refresh() for device in self._devices.values()],
             return_exceptions=True,
         )
+        for result in results:
+            if isinstance(result, CredentialsRejectedError):
+                raise result
 
     async def _fetch_device_state(  # noqa: PLR0911 - each failed endpoint has distinct handling
         self,

@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0b2] - 2026-12-18
+
+Pre-release. Follow-ups to 0.4.0b1's login classification. No local-control or
+offline-startup behavior changes (#76 Phase 2 stays gated on hardware
+evidence).
+
+### Changed
+- `ThermacellDevice.refresh()` raises `CredentialsRejectedError` instead of
+  returning `False` when the credentials are rejected. Transient and other
+  failures still return `False`.
+- `ThermacellClient.refresh_all()` raises `CredentialsRejectedError` if any
+  device refresh hit a rejection (after refreshing every device). Other
+  failures are still swallowed.
+- Auto-refresh stops on a credential rejection instead of polling with
+  rejected credentials, and records it in the new
+  `ThermacellDevice.auto_refresh_error` property (reset by
+  `start_auto_refresh()`).
+- A credential rejection counts as a success for the `CircuitBreaker` (the
+  service answered): a HALF_OPEN probe that is rejected can close the breaker
+  instead of leaving it HALF_OPEN. It is still never counted as a failure.
+
+### Fixed
+- Concurrent `authenticate()` / `force_reauthenticate()` /
+  `handle_auth_retry()` callers now share one login attempt (single flight).
+  Before, each caller sent its own login, so N concurrent callers re-sent a
+  rejected password N times (and also logged in N times on success).
+
+### Added
+- `CircuitBreaker(..., clock=...)`: optional injected time source (defaults to
+  `datetime.now(UTC)`), used to make the half-open recovery test
+  deterministic.
+
 ## [0.4.0b1] - 2026-12-18
 
 Pre-release. Additive: existing `except AuthenticationError` handling is

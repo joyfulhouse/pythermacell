@@ -399,7 +399,7 @@ ThermacellClient(
 
 - `async get_devices() -> list[ThermacellDevice]` — Get all devices (with state caching)
 - `async get_device(node_id: str) -> ThermacellDevice | None` — Get specific device (cached)
-- `async refresh_all() -> None` — Refresh state for all cached devices
+- `async refresh_all() -> None` — Refresh state for all cached devices (raises `CredentialsRejectedError` if credentials are rejected)
 - `api: ThermacellAPI` — Access low-level API for advanced use cases
 
 ### ThermacellDevice
@@ -435,8 +435,9 @@ Represents a Thermacell device with control and monitoring capabilities.
 - `async set_led_brightness(brightness: int) -> bool` — Set LED brightness (optimistic)
 - `async set_led_color(hue: int, brightness: int) -> bool` — Set LED color (optimistic)
 - `async reset_refill(refill_type: int = 1) -> bool` — Reset refill life (optimistic)
-- `async refresh() -> bool` — Refresh device state from API
-- `async start_auto_refresh(interval: int = 60) -> None` — Start background polling
+- `async refresh() -> bool` — Refresh device state from API (`False` on failure; raises `CredentialsRejectedError` if credentials are rejected)
+- `async start_auto_refresh(interval: int = 60) -> None` — Start background polling (stops on a credential rejection; see `auto_refresh_error`)
+- `auto_refresh_error: CredentialsRejectedError | None` — The rejection that stopped auto-refresh, if any
 - `async stop_auto_refresh() -> None` — Stop background polling
 - `add_listener(callback: Callable) -> None` — Register state change callback
 - `remove_listener(callback: Callable) -> None` — Unregister callback

@@ -302,10 +302,23 @@ re-raises the same class it received (with `status` and `retry_after`).
 
 A `CredentialsRejectedError` is raised on the first attempt: a configured
 `ExponentialBackoff` doesn't retry it, so the password isn't re-sent and a later
-503 or timeout can't replace the rejection. It isn't counted toward the
-`CircuitBreaker`, so repeated rejections keep raising `CredentialsRejectedError`
-instead of the breaker's `RuntimeError`. It also clears the stored tokens.
-Transient and unclassified failures are retried and counted as before.
+503 or timeout can't replace the rejection. It is never counted as a
+`CircuitBreaker` failure, so repeated rejections keep raising
+`CredentialsRejectedError` instead of the breaker's `RuntimeError`. Because the
+service did answer, it counts as a success for the breaker (since 0.4.0b2): a
+HALF_OPEN probe that gets a rejection can close the breaker. It also clears the
+stored tokens. Transient and unclassified failures are retried and counted as
+before.
+
+Since 0.4.0b2, concurrent `authenticate()`, `force_reauthenticate()` and
+`handle_auth_retry()` callers share one login attempt (single flight): the
+password is sent once and every caller gets the same result or exception. A
+cancelled caller stops waiting without cancelling the shared attempt.
+
+A rejection also surfaces from device polling: `ThermacellDevice.refresh()`
+and `ThermacellClient.refresh_all()` raise `CredentialsRejectedError` instead
+of returning `False` or swallowing it, and auto-refresh stops and records it in
+`ThermacellDevice.auto_refresh_error`. Transient failures still return `False`.
 
 To distinguish them:
 
