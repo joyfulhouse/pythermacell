@@ -24,9 +24,21 @@ The tested 5.4.7 hubs advertised no local-control service (see
   mDNS address and `esp.service.local_control` metadata fetched from the
   authenticated cloud config (`DeviceServices.local_endpoint()`).
 - During a cloud outage *in an existing session*, `_get_node_ids()` reuses
-  cached membership for non-authentication failures. `AuthenticationError` is
-  never masked (#77). Reads may fall back to cloud. An attempted local write is
-  never replayed through the cloud.
+  cached membership only when local transports are registered **and** devices
+  are already cached, and only for a non-authentication exception or an HTTP
+  5xx from `GET /v1/user/nodes`. `AuthenticationError` is never masked (#77).
+  Reads may fall back to cloud. An attempted local write is never replayed
+  through the cloud.
+- `AuthenticationHandler.authenticate()` raises `AuthenticationError` for a
+  login HTTP 401, but **also** for 429, any other non-200 status (including
+  5xx), malformed JSON and a missing token. Timeouts and connection errors
+  raise `ThermacellTimeoutError` and `ThermacellConnectionError`. HA maps
+  `AuthenticationError` to `ConfigEntryAuthFailed` and every other startup
+  failure to `ConfigEntryNotReady`.
+- The runtime transport accepts every advertised scheme (0, 1, or 2 with patch
+  0 or 1). It reads the Security 2 patch version on every connect from the
+  hub's unauthenticated `esp_local_ctrl/version` endpoint. Cloud config doesn't
+  carry it.
 - HA stores the cloud username and password in its config entry data, in
   plaintext under `.storage/`. The `prefer_local` option enables zeroconf
   discovery. Local endpoints exist only in memory.
@@ -64,35 +76,58 @@ Assets:
 Adversaries and mitigations:
 
 1. **LAN attacker spoofing mDNS or answering at a saved address.**
-   Treat addresses and TXT records as hints only. Trust a hub only after an
-   *authenticated* session (Security 1 with a non-empty PoP, or Security 2)
-   returns a `config.node_id` equal to the catalog entry. Under Security 0, or
-   Security 1 with an empty PoP, the session isn't authenticated, so a spoofer
-   can return any `node_id`. Such entries are **not eligible** for the offline
-   catalog (see [Eligibility](#catalog-eligibility)).
-2. **Security downgrade.** Each entry records the advertised scheme, and
-   Security 2 entries also record the patch version. A rediscovered endpoint,
-   a hub response or refreshed cloud metadata that offers a weaker scheme is
-   rejected. Raising the scheme requires a successful authenticated read under
-   the new scheme. Lowering it requires explicit user action (removing and
-   re-enabling the hub).
+   Treat addresses and TXT records as hints only. Trust a hub only after a
+   **Security 2, patch 1** session (SRP6a mutual proof, AES-GCM with a counter
+   nonce) returns a `config.node_id` equal to the catalog entry. Other schemes
+   aren't eligible for the offline catalog (see
+   [Eligibility](#catalog-eligibility)):
+   - Security 0, and Security 1 with an empty PoP: no authentication at all, so
+     a spoofer can return any `node_id`.
+   - Security 1 with a PoP: AES-CTR with no MAC (`local.py`, `_control`), so an
+     on-path attacker can flip bits in requests and responses without being
+     detected. Worse, a spoofer answering at a stale saved address chooses
+     `device_pubkey`, receives `client_verify_data`, and can test PoP guesses
+     **offline** until the decryption matches. A short PoP falls quickly.
+     SRP (Security 2) doesn't give an impersonating server this oracle.
+   - Security 2, patch 0: the nonce never advances within a session
+     (`_advance_nonce` only increments for patch 1). Reusing an AES-GCM nonce
+     across messages breaks both confidentiality and integrity.
+2. **Security downgrade.** Each entry records the scheme and the Security 2
+   patch version observed during the verified bootstrap read. Phase 2 must
+   **pin** that patch version: a connect whose unauthenticated `/version`
+   reply reports anything else is refused. Today the transport doesn't check
+   this. A rediscovered endpoint, a hub response or refreshed cloud metadata
+   that offers a weaker scheme is rejected. Lowering it needs explicit user
+   action (removing and re-enabling the hub).
 3. **Disclosure of stored files** (backups, diagnostics, support bundles, a
    copied `.storage` directory). HA `Store` and config entries are plaintext
-   JSON and are included in HA backups (encrypted only if the user enables
-   backup encryption). Storing the PoP adds one long-lived secret that survives
+   JSON and are included in HA backups. Whether a backup is encrypted depends on
+   the HA version and the user's backup settings, so the design must not rely
+   on it. Storing the PoP adds one long-lived secret that survives
    cloud password rotation. The disclosure text says so. Diagnostics and repair
    output must redact PoP and username. The PoP must never appear in logs,
    exceptions, `repr()` or entity attributes (`LocalEndpoint` already hides it
    from `repr`).
 4. **Revoked or rotated credentials.** Owners who change their cloud password
    to evict an HA instance would not expect that instance to keep LAN control.
-   See [Authentication errors](#authentication-errors).
+   See [Authentication errors](#authentication-errors). **Revocation only takes
+   effect when HA reaches the cloud.** A host that stays offline (or is cut off
+   on purpose) keeps LAN control with the stored PoP until the catalog expires
+   (see [Catalog age](#catalog-age)) or the hub is reprovisioned. The opt-in
+   disclosure must say this.
 5. **Foreign or removed nodes.** Only nodes in the account's membership at
    bootstrap may enter the catalog. Removed nodes are purged when the cloud
    comes back. The catalog never adds a node from discovery alone.
 6. **Uncertain writes.** A local timeout can still mean the hub applied the
    command. Keep the current rule: never replay through cloud or another
    address. Writes stay on the endpoint that was just read.
+7. **Unconfirmed shutdown.** Offline mode must not weaken the strict shutdown
+   confirmation from
+   [thermacell_liv#30](https://github.com/joyfulhouse/thermacell_liv/issues/30).
+   "Off" is confirmed only by explicit operational-Off evidence read back over
+   the authenticated local session. A local write acknowledgement, a timeout or
+   missing data stays unconfirmed. With no cloud fallback there is less
+   evidence, never more.
 
 Out of scope: a compromised HA host (it already holds the cloud password),
 physical hub tampering, and vendor cloud compromise.
@@ -105,10 +140,18 @@ A node may enter the catalog only when all of these hold in the **current**
 session:
 
 - The cloud session is authenticated, and the node is in `GET /v1/user/nodes`.
-- Cloud config advertises `esp.service.local_control` with Security 1 and a
-  non-empty PoP, or Security 2 with patch version 0 or 1 and a non-empty PoP.
-- A `LocalTransport.read()` over that scheme succeeded and verified
-  `config.node_id`.
+- Cloud config advertises `esp.service.local_control` with Security 2 and a
+  non-empty PoP.
+- A `LocalTransport.read()` succeeded and verified `config.node_id`, and the
+  hub reported Security 2 **patch 1** during that read. The patch version is
+  then pinned in the entry.
+
+Security 0, Security 1 and Security 2 patch 0 are excluded for the reasons
+under [Threat Model](#threat-model). If supported hardware turns out to only
+offer them, offline bootstrap stays unsupported for that hardware rather than
+relaxing this rule. Whether the existing *runtime* LAN transport should keep
+accepting them is a separate decision, tracked under
+[Open Questions](#open-questions-for-the-maintainer).
 - The user opted in for that config entry (see [Opt-In Flow](#opt-in-flow)).
 
 ### Schema (versioned)
@@ -141,9 +184,20 @@ Rules:
   catalog is never partially repaired.
 - `account` binds the catalog to one account. A cloud login as another account
   deletes it.
-- `endpoints` holds hints, ordered as HA's read failover orders them today
-  (IPv4, then global/ULA IPv6, then scoped link-local IPv6).
-- `firmware` and `verified_at` are informational. They never relax checks.
+- `endpoints` holds hints, ordered as HA's read failover orders them today:
+  non-link-local IPv4, non-link-local IPv6, link-local IPv4, then scoped
+  link-local IPv6.
+- `firmware` is informational. `verified_at` records the last successful
+  reconciliation with the cloud and drives [catalog age](#catalog-age). Neither
+  relaxes any check.
+
+### Catalog Age
+
+Because revocation needs the cloud, the catalog expires. The recommended
+default: an entry is **suspended** (kept, not used) once 30 days have passed
+since its last successful cloud reconciliation (`verified_at`). The next
+successful reconciliation reactivates it. Users may shorten this limit but not
+remove it. Suspended entries show up in diagnostics and a repair issue.
 
 ### Storage, Backups and Deletion (HA)
 
@@ -177,12 +231,24 @@ Rules:
 
 ```
 start
- ├─ cloud login OK ─────────────► normal start; reconcile catalog (below)
- ├─ AuthenticationError ────────► reauth flow; catalog suspended (not used)
- └─ network / 5xx / timeout
-     ├─ no valid catalog or opt-in off ─► ConfigEntryNotReady (today's behavior)
-     └─ valid catalog ──────────► local-first start
+ ├─ cloud login OK ──────────────────► normal start; reconcile catalog (below)
+ ├─ credentials rejected (see below) ─► reauth flow; catalog suspended (not used)
+ └─ transient: timeout, connection, 429, 5xx, malformed response
+     ├─ no valid, unexpired catalog or opt-in off ─► ConfigEntryNotReady (today)
+     └─ valid, unexpired catalog ────► local-first start
 ```
+
+**Prerequisite: classify credential rejection narrowly.** Today
+`AuthenticationError` covers both rejected credentials and transient login
+failures (429, 5xx, malformed JSON). Used as-is, a cloud outage would land in
+the "rejected" branch and suspend the catalog at exactly the moment it's
+needed. Phase 2 must add a distinct signal for explicit credential rejection
+(proposed: `CredentialsRejectedError(AuthenticationError)`, raised for login
+HTTP 401 and any vendor response documented to mean invalid credentials).
+Transient failures need a non-rejection type. Keeping them subclasses of
+`AuthenticationError` would preserve compatibility for existing callers. HA
+then raises `ConfigEntryAuthFailed` only for rejection. Anything unknown is
+treated as transient for the catalog decision but never as success.
 
 Local-first start:
 
@@ -206,15 +272,19 @@ Local-first start:
 
 ### Authentication Errors
 
-- Startup with `AuthenticationError`: don't enter local-first mode. Start the
+"Rejected" below means the narrow credential-rejection signal from
+[Startup and Fallback](#startup-and-fallback), not every `AuthenticationError`.
+
+- Startup with rejected credentials: don't enter local-first mode. Start the
   HA reauth flow and leave entities unavailable. Keep the catalog suspended:
   stored, but not used. A password change by the owner is an eviction signal,
   so the catalog must not keep LAN control alive.
-- An `AuthenticationError` mid-session (a rejected reauth) unregisters the
-  catalog-sourced transports for that session and starts reauth. This tightens
-  today's behavior: nothing unregisters local transports after a rejected
-  reauth, so device-level local reads can keep using them.
-  Implementing it needs a library change and simulator tests.
+- A rejected reauth mid-session unregisters the catalog-sourced transports for
+  that session and starts reauth. This tightens today's behavior: nothing
+  unregisters local transports after a rejected reauth, so local **reads and
+  writes** can keep using them (`update_node_params` writes locally whenever a
+  transport is registered and the last transport was local). Implementing it
+  needs a library change and simulator tests.
 - Reauth with the **same** account resumes the catalog after reconciliation.
   Reauth with a **different** account deletes it.
 - Network failures during reauth don't count as rejection. They follow the
@@ -239,8 +309,8 @@ After any successful cloud login:
 | Phase | Content | Gate |
 |---|---|---|
 | 0 | This document | None (docs only) |
-| 1 | Hardware evidence | A redacted result from a supported physical hub showing: an authenticated node identity, local reads with cloud access denied after bootstrap (`python -m pythermacell.diagnostics --deny-cloud`), and a reversible LED write, readback and confirmed restoration (`--write-led`). See [the LAN diagnostic spike](../api/NATIVE_SERVICES.md#lan-diagnostic-spike). |
-| 2 | Library: catalog types, validation, export of verified entries, local-first init, `CloudUnavailableError`, auth-error suspension | Phase 1 evidence |
+| 1 | Hardware evidence | A redacted result from a supported physical hub showing: an authenticated node identity, local reads with cloud access denied after bootstrap (`python -m pythermacell.diagnostics --output DIR --deny-cloud`), and a reversible LED write, readback and confirmed restoration (`--output DIR --node-id NODE --write-led`). The report should also record the scheme and Security 2 patch version, since only Security 2 patch 1 is eligible. See [the LAN diagnostic spike](../api/NATIVE_SERVICES.md#lan-diagnostic-spike). |
+| 2 | Library: credential-rejection classification, Security 2 patch pinning, catalog types, validation and age, export of verified entries, local-first init, `CloudUnavailableError`, suspension on rejection | Phase 1 evidence |
 | 3 | HA: opt-in option, `Store`, disclosure, diagnostics redaction, reauth and reconciliation | Phase 2 released |
 
 No phase after 0 starts without the preceding gate. Simulator results never
@@ -256,11 +326,22 @@ Simulator (HTTP/protocol peers, as in `tests/test_local.py`):
   verified and the hint is updated.
 - Spoofed advertisement: wrong `config.node_id`, a failed proof, or a weaker
   scheme offered. All rejected, and the catalog is unchanged.
-- Security 0, and Security 1 with an empty PoP: never written to the catalog.
+- Security 0, Security 1 (with or without a PoP) and Security 2 patch 0:
+  never written to the catalog.
+- Pinned patch: a hub whose `/version` reply changes from patch 1 to 0 after
+  bootstrap is refused.
+- Login 503, 429 and malformed JSON at startup with a valid catalog:
+  local-first start, catalog **not** suspended. Login 401: reauth, catalog
+  suspended.
+- Catalog age: an entry older than the limit is suspended and reactivates
+  after a successful reconciliation.
+- Offline shutdown: Off is confirmed only by operational-Off readback, never
+  by a write acknowledgement or timeout.
 - Catalog with an unknown version, malformed data or another account: rejected
   as a whole, and cloud-only start proceeds.
-- `AuthenticationError` at startup and mid-session: no local-first start,
-  transports unregistered, catalog kept but unused.
+- Credential rejection at startup and mid-session: no local-first start,
+  transports unregistered (no local reads **or** writes), catalog kept but
+  unused.
 - Recovery: removed node purged, rotated PoP replaced only after a verified
   read, downgrade suspended.
 - Uncertain local write offline: no cloud or cross-address replay.
@@ -270,11 +351,12 @@ a supported hub, with a redacted artifact stored apart from simulator results.
 
 ## Open Questions for the Maintainer
 
-- Should Security 1 be eligible at all, or only Security 2? This design
-  accepts Security 1 with a non-empty PoP because the app supports it, but
-  Security 2 is stronger.
-- Should a mid-session `AuthenticationError` also suspend transports that were
+- Should the existing *runtime* LAN transport keep accepting Security 1 and
+  Security 2 patch 0, given the weaknesses under
+  [Threat Model](#threat-model)? This design only restricts the offline
+  catalog. Tightening runtime acceptance would be a separate, user-visible
+  change.
+- Should a mid-session credential rejection also suspend transports that were
   registered from live cloud metadata (not the catalog)? This design proposes
   yes, for consistency.
-- Do we need a maximum catalog age (for example, require re-verification
-  within N days)? This design ties freshness to cloud reconciliation instead.
+- Is 30 days the right default [catalog age](#catalog-age)?
