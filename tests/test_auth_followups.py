@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import json
 from datetime import UTC, datetime, timedelta
 from http import HTTPStatus
@@ -366,3 +367,48 @@ async def test_exit_does_not_swallow_its_own_cancellation(aiohttp_client: Any) -
         flight.cancel = original_cancel  # type: ignore[method-assign]
         release.set()
     assert await waiter is True
+
+
+async def test_cancelled_exit_still_closes_owned_session(aiohttp_client: Any) -> None:
+    client, posts, release = await _gated_login(aiohttp_client, 200, GOOD_LOGIN)
+    handler = AuthenticationHandler(
+        username="user@example.com", password="pw", base_url=str(client.make_url("/")).rstrip("/")
+    )
+    await handler.__aenter__()
+    session = handler._session
+    assert session is not None
+    waiter = asyncio.ensure_future(handler.authenticate())
+    await _wait_until(lambda: posts)
+    flight = handler._auth_flight
+    assert flight is not None
+    original_cancel = flight.cancel
+    flight.cancel = lambda msg=None: False  # type: ignore[method-assign]
+    try:
+        exiting = asyncio.ensure_future(handler.__aexit__(None, None, None))
+        for _ in range(5):
+            await asyncio.sleep(0)
+        asyncio.get_running_loop().call_later(1.0, release.set)
+        exiting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await exiting
+        assert session.closed
+    finally:
+        flight.cancel = original_cancel  # type: ignore[method-assign]
+        release.set()
+    with contextlib.suppress(Exception):
+        await waiter
+
+
+async def test_api_exit_closes_owned_session_when_handler_exit_is_cancelled() -> None:
+    from pythermacell.api import ThermacellAPI
+
+    handler = MagicMock()
+    handler.__aenter__ = AsyncMock(return_value=handler)
+    handler.__aexit__ = AsyncMock(side_effect=asyncio.CancelledError)
+    api = ThermacellAPI(auth_handler=handler)
+    await api.__aenter__()
+    session = api._session
+    assert session is not None
+    with pytest.raises(asyncio.CancelledError):
+        await api.__aexit__(None, None, None)
+    assert session.closed

@@ -197,13 +197,16 @@ class AuthenticationHandler:
             exc_tb: Exception traceback if an exception occurred.
         """
         flight = self._auth_flight
-        if flight is not None and not flight.done():
-            flight.cancel()
-            # asyncio.wait() doesn't raise the flight's outcome, but still
-            # propagates a cancellation of the task running __aexit__.
-            await asyncio.wait({flight})
-        if self._owns_session and self._session is not None:
-            await self._session.close()
+        try:
+            if flight is not None and not flight.done():
+                flight.cancel()
+                # asyncio.wait() doesn't raise the flight's outcome, but still
+                # propagates a cancellation of the task running __aexit__.
+                await asyncio.wait({flight})
+        finally:
+            # Close an owned session even if that cancellation arrives.
+            if self._owns_session and self._session is not None:
+                await self._session.close()
 
     def is_authenticated(self) -> bool:
         """Check if the handler has valid authentication tokens.
