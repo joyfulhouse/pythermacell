@@ -50,12 +50,14 @@ from pythermacell.client import ThermacellClient
 from pythermacell.devices import ThermacellDevice
 from pythermacell.exceptions import (
     AuthenticationError,
+    CredentialsRejectedError,
     DeviceError,
     InvalidParameterError,
     RateLimitError,
     ThermacellConnectionError,
     ThermacellError,
     ThermacellTimeoutError,
+    TransientAuthenticationError,
 )
 from pythermacell.models import (
     DeviceInfo,
@@ -83,7 +85,7 @@ from pythermacell.resilience import (
 )
 
 
-__version__ = "0.3.1"
+__version__ = "0.4.0b1"
 
 __all__ = [
     "AuthenticationError",
@@ -91,6 +93,7 @@ __all__ = [
     "CircuitBreaker",
     "CircuitState",
     "CommandQueue",
+    "CredentialsRejectedError",
     "DeviceError",
     "DeviceInfo",
     "DeviceParams",
@@ -111,6 +114,7 @@ __all__ = [
     "ThermacellDevice",
     "ThermacellError",
     "ThermacellTimeoutError",
+    "TransientAuthenticationError",
     "__version__",
     "parse_device_info",
     "parse_device_params",

@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0b1] - 2026-12-18
+
+Pre-release. Additive: existing `except AuthenticationError` handling is
+unchanged. No local-control or offline-startup behavior changes (#76 Phase 2
+stays gated on hardware evidence).
+
+### Added
+- `CredentialsRejectedError(AuthenticationError)`, raised when login is
+  explicitly rejected: HTTP 401, or HTTP 400 with the documented
+  "Incorrect user name or password" code 101009. Carries `status`.
+- `TransientAuthenticationError(AuthenticationError)`, raised when login can't
+  complete: HTTP 429, HTTP 5xx, or a 200 whose body is invalid JSON or not a
+  JSON object. Carries `status` and `retry_after` (numeric `Retry-After`
+  only). Prerequisite for offline bootstrap (#76): a cloud outage must not look
+  like rejected credentials.
+
+### Fixed
+- `handle_auth_retry()` no longer re-wraps every reauthentication failure as a
+  plain `AuthenticationError`; it keeps the rejected/transient class.
+- A 429 login response raises the transient class whether or not a
+  `RateLimiter` is configured.
+- A 200 login response with a non-object JSON body raised `AttributeError`; it
+  now raises `TransientAuthenticationError`.
+- A relogin whose response lacks a valid access token or `custom:user_id` now
+  clears the stored authentication state. Before, the previous session's user ID
+  could be kept next to a new access token.
+
 ## [0.3.1] - 2026-10-23
 
 First stable release of the 0.3 line. (Version 0.3.0 was never published:

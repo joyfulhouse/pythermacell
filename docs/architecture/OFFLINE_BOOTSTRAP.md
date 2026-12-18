@@ -1,9 +1,10 @@
 # Offline Bootstrap Design (Proposed)
 
 **Category**: Architecture
-**Last Updated**: 2026-12-17
-**Status**: Proposed design. **Not implemented.** Implementation is gated on
-hardware evidence (see [Gates](#gates)).
+**Last Updated**: 2026-12-18
+**Status**: Proposed design. **Not implemented**, except the device-independent
+login error classification (0.4.0b1, see [Gates](#gates)). Everything else is
+gated on hardware evidence.
 **Related**: [Native services and local control](../api/NATIVE_SERVICES.md),
 [Authentication](AUTHENTICATION.md), issue
 [#76](https://github.com/joyfulhouse/pythermacell/issues/76), companion
@@ -29,12 +30,17 @@ The tested 5.4.7 hubs advertised no local-control service (see
   5xx from `GET /v1/user/nodes`. `AuthenticationError` is never masked (#77).
   Reads may fall back to cloud. An attempted local write is never replayed
   through the cloud.
-- `AuthenticationHandler.authenticate()` raises `AuthenticationError` for a
-  login HTTP 401, but **also** for 429, any other non-200 status (including
-  5xx), malformed JSON and a missing token. Timeouts and connection errors
-  raise `ThermacellTimeoutError` and `ThermacellConnectionError`. HA maps
-  `AuthenticationError` to `ConfigEntryAuthFailed` and every other startup
-  failure to `ConfigEntryNotReady`.
+- Since 0.4.0b1, `AuthenticationHandler.authenticate()` raises
+  `CredentialsRejectedError` for a login HTTP 401 or an HTTP 400 with the
+  documented invalid-credentials code (101009), and
+  `TransientAuthenticationError` for 429, 5xx and a malformed JSON body. Any
+  other failure (other 4xx, a 200 without usable tokens) stays a plain
+  `AuthenticationError`. Both subclasses derive from `AuthenticationError`,
+  and `handle_auth_retry()` keeps the class. Timeouts and connection errors
+  raise `ThermacellTimeoutError` and `ThermacellConnectionError`. HA still
+  maps every `AuthenticationError` to `ConfigEntryAuthFailed` and every other
+  startup failure to `ConfigEntryNotReady`; it doesn't use the new classes yet.
+  (Before 0.4.0b1, all of these raised a plain `AuthenticationError`.)
 - The runtime transport accepts every advertised scheme (0, 1, or 2 with patch
   0 or 1). It reads the Security 2 patch version on every connect from the
   hub's unauthenticated `esp_local_ctrl/version` endpoint. Cloud config doesn't
@@ -250,9 +256,11 @@ start
      └─ valid, unexpired catalog ────► local-first start
 ```
 
-**Prerequisite: classify credential rejection narrowly.** Today
-`AuthenticationError` covers both rejected credentials and transient login
-failures (429, 5xx, malformed JSON). Used as-is, a cloud outage would land in
+**Prerequisite: classify credential rejection narrowly.** (Done in 0.4.0b1:
+`CredentialsRejectedError` and `TransientAuthenticationError`, see
+[Authentication](AUTHENTICATION.md#login-failure-classification).) Before
+0.4.0b1, `AuthenticationError` covered both rejected credentials and transient
+login failures (429, 5xx, malformed JSON). Used as-is, a cloud outage would land in
 the "rejected" branch and suspend the catalog at exactly the moment it's
 needed. Phase 2 must add a distinct signal for explicit credential rejection
 (proposed: `CredentialsRejectedError(AuthenticationError)`, raised for login
@@ -325,10 +333,13 @@ After any successful cloud login:
 |---|---|---|
 | 0 | This document | None (docs only) |
 | 1 | Hardware evidence | A redacted result from a supported physical hub showing: an authenticated node identity, local reads with cloud access denied after bootstrap (`python -m pythermacell.diagnostics --output DIR --deny-cloud`), and a reversible LED write, readback and confirmed restoration (`--output DIR --node-id NODE --write-led`). The report should also record the scheme and Security 2 patch version, since only Security 2 patch 1 is eligible. See [the LAN diagnostic spike](../api/NATIVE_SERVICES.md#lan-diagnostic-spike). |
-| 2 | Library: credential-rejection classification, Security 2 patch pinning, catalog types, validation and age, export of verified entries, local-first init, `CloudUnavailableError`, suspension on rejection | Phase 1 evidence |
+| 1a | Library: credential-rejection classification (`CredentialsRejectedError`, `TransientAuthenticationError`, preserved through `handle_auth_retry()`). **Done in 0.4.0b1.** | None. It only classifies cloud login responses, so hub evidence can't change it. It's additive and changes no startup behavior. |
+| 2 | Library: Security 2 patch pinning, catalog types, validation and age, export of verified entries, local-first init, `CloudUnavailableError`, suspension on rejection | Phase 1 evidence |
 | 3 | HA: opt-in option, `Store`, disclosure, diagnostics redaction, reauth and reconciliation | Phase 2 released |
 
-No phase after 0 starts without the preceding gate. Simulator results never
+No phase after 0 starts without the preceding gate. Phase 1a is the exception:
+it's the one Phase 2 prerequisite whose content doesn't depend on any device
+behavior. Simulator results never
 substitute for Phase 1 evidence. They are reported separately.
 
 ## Test Plan (Phases 2-3)

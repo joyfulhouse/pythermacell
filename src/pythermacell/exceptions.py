@@ -7,12 +7,14 @@ from typing import Any
 
 __all__ = [
     "AuthenticationError",
+    "CredentialsRejectedError",
     "DeviceError",
     "InvalidParameterError",
     "RateLimitError",
     "ThermacellConnectionError",
     "ThermacellError",
     "ThermacellTimeoutError",
+    "TransientAuthenticationError",
 ]
 
 
@@ -21,7 +23,70 @@ class ThermacellError(Exception):
 
 
 class AuthenticationError(ThermacellError):
-    """Exception raised for authentication failures."""
+    """Exception raised for authentication failures.
+
+    The base class covers every failed login, including ones that say nothing
+    about the credentials. Catch the subclasses to tell them apart:
+
+    - `CredentialsRejectedError`: the API explicitly rejected the credentials.
+    - `TransientAuthenticationError`: the login could not complete (rate
+      limiting, a server error, or a malformed response). The credentials may
+      still be valid.
+
+    A plain `AuthenticationError` is a failure that is neither documented as a
+    rejection nor known to be transient (for example an undocumented 4xx).
+    Treat it as unknown: not as success, and not as proof that the credentials
+    are wrong.
+    """
+
+
+class CredentialsRejectedError(AuthenticationError):
+    """The API explicitly rejected the username or password.
+
+    Raised for a login HTTP 401, and for an HTTP 400 whose `error_code` the
+    API documents as "Incorrect user name or password" (101009). Callers
+    should ask the user for new credentials rather than retry.
+
+    Attributes:
+        status: HTTP status of the login response.
+    """
+
+    def __init__(self, message: str = "", *, status: int | None = None) -> None:
+        """Initialize CredentialsRejectedError.
+
+        Args:
+            message: Error message.
+            status: HTTP status of the login response.
+        """
+        super().__init__(message)
+        self.status = status
+
+
+class TransientAuthenticationError(AuthenticationError):
+    """The login could not complete, but the credentials were not rejected.
+
+    Raised for a login HTTP 429, any HTTP 5xx, and a success response whose
+    body is not a JSON object. Retry later; don't start a reauthentication
+    flow because of it. Timeouts and connection failures
+    keep raising `ThermacellTimeoutError` and `ThermacellConnectionError`.
+
+    Attributes:
+        status: HTTP status of the login response, or None if there was no
+            usable response status.
+        retry_after: Seconds from a numeric `Retry-After` header, if present.
+    """
+
+    def __init__(self, message: str = "", *, status: int | None = None, retry_after: int | None = None) -> None:
+        """Initialize TransientAuthenticationError.
+
+        Args:
+            message: Error message.
+            status: HTTP status of the login response.
+            retry_after: Seconds from a numeric `Retry-After` header.
+        """
+        super().__init__(message)
+        self.status = status
+        self.retry_after = retry_after
 
 
 class ThermacellConnectionError(ThermacellError):
