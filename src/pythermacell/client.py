@@ -175,6 +175,11 @@ class ThermacellClient:
         """Exit the context manager.
 
         Shuts down all devices (stops auto-refresh and command queues) and closes the API client.
+        Every device is shut down and the API client is always exited, even if
+        one step fails or the exit is cancelled. A cancellation is re-raised
+        first. An exception from the ``async with`` body is never replaced by a
+        shutdown error. Otherwise the first shutdown error is raised. Errors
+        that are not raised are logged.
 
         Args:
             exc_type: Exception type if an exception occurred.
@@ -187,19 +192,41 @@ class ThermacellClient:
         for device in devices:
             device._request_stop_auto_refresh()
         cancelled: asyncio.CancelledError | None = None
+        errors: list[Exception] = []
+        to_raise: Exception | None = None
+        completed = False  # stays False if a BaseException escapes the device loop
         try:
-            # Shutdown all devices (stops auto-refresh and command queues)
+            # Shutdown all devices (stops auto-refresh and command queues).
+            # A failure or cancellation on one device doesn't skip the others.
             for device in devices:
                 try:
                     await device.shutdown()
                 except asyncio.CancelledError as exc:
-                    # Finish shutting down the other devices, then re-raise.
-                    cancelled = exc
+                    cancelled = cancelled or exc
+                except Exception as exc:
+                    errors.append(exc)
+            completed = True
         finally:
-            # Exit API context (closes owned sessions) even if shutdown is cancelled
-            await self._api.__aexit__(exc_type, exc_val, exc_tb)
+            # Exit API context (closes owned sessions) even if shutdown failed
+            try:
+                await self._api.__aexit__(exc_type, exc_val, exc_tb)
+            except asyncio.CancelledError as exc:
+                cancelled = cancelled or exc
+            except Exception as exc:
+                errors.append(exc)
+            # Precedence: an escaping BaseException, a cancellation, the
+            # exception that ended the async-with body (propagated by returning
+            # normally), then the first shutdown error. Everything not raised is logged here, in
+            # finally, so it is logged even if a BaseException escapes.
+            if completed and cancelled is None and exc_val is None and errors:
+                to_raise = errors[0]
+            for error in errors:
+                if error is not to_raise:
+                    _LOGGER.error("Error during client shutdown (not raised)", exc_info=error)
         if cancelled is not None:
             raise cancelled
+        if to_raise is not None:
+            raise to_raise
 
     async def _get_node_ids(self) -> list[str]:
         """Return account node IDs, using cached membership only during cloud outages.
