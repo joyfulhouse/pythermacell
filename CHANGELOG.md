@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0b3] - 2026-12-18
+
+Pre-release. Lifecycle and logging follow-ups to 0.4.0b2. No local-control or
+offline-startup behavior changes.
+
+### Changed
+- When `AuthenticationHandler` exits while a login is in flight, callers still
+  waiting on it get `ThermacellConnectionError` instead of a bare
+  `CancelledError` in a task nobody cancelled. A caller that was itself
+  cancelled still gets `CancelledError`.
+- Auto-refresh logs an unexpected error with its traceback once per run of
+  consecutive errors, then at DEBUG, and logs at INFO when polling recovers.
+- Auto-refresh notifies listeners when it stops on a credential rejection
+  (`auto_refresh_error` is set before the call).
+
+### Fixed
+- `stop_auto_refresh()` (and so `shutdown()` and `ThermacellClient.__aexit__`)
+  no longer swallows a cancellation of its caller.
+- `ThermacellDevice.shutdown()` shuts down the command queue, and
+  `ThermacellClient.__aexit__` exits the API (closing owned sessions), even if
+  stopping auto-refresh is cancelled.
+
 ## [0.4.0b2] - 2026-12-18
 
 Pre-release. Follow-ups to 0.4.0b1's login classification. No local-control or

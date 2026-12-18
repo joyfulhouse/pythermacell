@@ -314,6 +314,8 @@ class AuthenticationHandler:
             ThermacellTimeoutError: If the request times out.
             ThermacellConnectionError: If a connection error occurs.
             RuntimeError: If circuit breaker is open.
+            ThermacellConnectionError: Also raised if the handler is closed
+                (``__aexit__``) while this call waits for an in-flight login.
         """
         self._validate_session()
 
@@ -335,7 +337,17 @@ class AuthenticationHandler:
             flight = asyncio.get_running_loop().create_task(self._authenticate_with_retries())
             self._auth_flight = flight
             flight.add_done_callback(self._finish_auth_flight)
-        return await asyncio.shield(flight)
+        try:
+            return await asyncio.shield(flight)
+        except asyncio.CancelledError:
+            current = asyncio.current_task()
+            if flight.cancelled() and (current is None or current.cancelling() == 0):
+                # The shared attempt was cancelled by __aexit__, not this caller:
+                # report it as a failed login rather than leaking a cancellation
+                # into a task that was never cancelled.
+                msg = "Login was cancelled because the authentication handler was closed"
+                raise ThermacellConnectionError(msg) from None
+            raise
 
     def _finish_auth_flight(self, flight: asyncio.Task[bool]) -> None:
         """Forget a finished shared login and mark its outcome as retrieved."""

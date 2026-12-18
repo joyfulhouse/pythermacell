@@ -7,7 +7,6 @@ optimistic updates for responsive control, and provide change notifications.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 from datetime import UTC, datetime
 from http import HTTPStatus
@@ -811,23 +810,35 @@ class ThermacellDevice:
 
         This cancels the auto-refresh task if it's running.
         """
-        if self._auto_refresh_task is not None:
-            self._auto_refresh_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._auto_refresh_task
-            self._auto_refresh_task = None
-            _LOGGER.debug("Stopped auto-refresh for device %s", self.node_id)
+        task = self._auto_refresh_task
+        if task is None:
+            return
+        task.cancel()
+        try:
+            # asyncio.wait() doesn't raise the task's outcome, but still
+            # propagates a cancellation of the caller (which awaiting the task
+            # inside suppress(CancelledError) would swallow).
+            await asyncio.wait({task})
+        finally:
+            # Keep a reference until the task has finished, so a cancelled
+            # caller can stop it again later.
+            if task.done() and self._auto_refresh_task is task:
+                self._auto_refresh_task = None
+                _LOGGER.debug("Stopped auto-refresh for device %s", self.node_id)
 
     async def shutdown(self) -> None:
         """Shutdown the device and clean up resources.
 
         This stops auto-refresh and shuts down the command queue.
-        Should be called when the device is no longer needed.
+        Should be called when the device is no longer needed. The command
+        queue is shut down even if stopping auto-refresh is cancelled.
         """
-        await self.stop_auto_refresh()
-        if self._command_queue is not None:
-            await self._command_queue.shutdown()
-            _LOGGER.debug("Shutdown complete for device %s", self.node_id)
+        try:
+            await self.stop_auto_refresh()
+        finally:
+            if self._command_queue is not None:
+                await self._command_queue.shutdown()
+                _LOGGER.debug("Shutdown complete for device %s", self.node_id)
 
     async def flush_commands(self) -> None:
         """Execute all pending commands immediately.
@@ -838,11 +849,24 @@ class ThermacellDevice:
         if self._command_queue is not None:
             await self._command_queue.flush()
 
+    def _log_auto_refresh_error(self, exc: Exception, consecutive: int) -> None:
+        """Log an unexpected auto-refresh error: full traceback once per run of errors."""
+        if consecutive == 1:
+            _LOGGER.error("Auto-refresh failed for device %s", self.node_id, exc_info=exc)
+        else:
+            _LOGGER.debug(
+                "Auto-refresh for device %s still failing (%d consecutive errors, last %s)",
+                self.node_id,
+                consecutive,
+                type(exc).__name__,
+            )
+
     async def _auto_refresh_loop(self) -> None:
         """Background task that refreshes state at regular intervals.
 
         This runs until cancelled by stop_auto_refresh().
         """
+        errors = 0  # consecutive unexpected errors
         try:
             while True:
                 await asyncio.sleep(self._auto_refresh_interval)
@@ -852,15 +876,23 @@ class ThermacellDevice:
                     raise
                 except CredentialsRejectedError as exc:
                     # Stop polling: every further poll would re-send rejected
-                    # credentials. Keep the error visible for the caller.
+                    # credentials. Keep the error visible for the caller and
+                    # tell listeners, since no further state updates will come.
                     self._auto_refresh_error = exc
                     _LOGGER.error("Auto-refresh stopped for device %s: credentials were rejected", self.node_id)  # noqa: TRY400
+                    self._notify_listeners()
                     return
-                except Exception:
+                except Exception as exc:
                     # An unexpected error must not end the loop silently, and
                     # must not resurface from stop_auto_refresh()/shutdown().
-                    _LOGGER.exception("Auto-refresh failed for device %s", self.node_id)
+                    errors += 1
+                    self._log_auto_refresh_error(exc, errors)
                     continue
+                if errors:
+                    _LOGGER.info(
+                        "Auto-refresh for device %s recovered after %d consecutive errors", self.node_id, errors
+                    )
+                    errors = 0
                 if not success:
                     _LOGGER.warning("Auto-refresh failed for device %s", self.node_id)
         except asyncio.CancelledError:

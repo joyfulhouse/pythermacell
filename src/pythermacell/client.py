@@ -181,12 +181,13 @@ class ThermacellClient:
             exc_val: Exception value if an exception occurred.
             exc_tb: Exception traceback if an exception occurred.
         """
-        # Shutdown all devices (stops auto-refresh and command queues)
-        for device in self._devices.values():
-            await device.shutdown()
-
-        # Exit API context
-        await self._api.__aexit__(exc_type, exc_val, exc_tb)
+        try:
+            # Shutdown all devices (stops auto-refresh and command queues)
+            for device in self._devices.values():
+                await device.shutdown()
+        finally:
+            # Exit API context (closes owned sessions) even if shutdown is cancelled
+            await self._api.__aexit__(exc_type, exc_val, exc_tb)
 
     async def _get_node_ids(self) -> list[str]:
         """Return account node IDs, using cached membership only during cloud outages.

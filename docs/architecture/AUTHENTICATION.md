@@ -315,7 +315,9 @@ Since 0.4.0b2, concurrent `authenticate()`, `force_reauthenticate()` and
 `handle_auth_retry()` callers share one login attempt (single flight): the
 password is sent once and every caller gets the same result or exception. A
 cancelled caller stops waiting without cancelling the shared attempt; leaving
-the handler's context cancels an attempt still in flight. A caller that joins
+the handler's context cancels an attempt still in flight, and callers still
+waiting on it get `ThermacellConnectionError` (since 0.4.0b3; before, a bare
+`CancelledError` leaked into tasks that were never cancelled). A caller that joins
 an in-flight attempt (even with `force=True`) shares its credentials: changing
 `handler.password` during a flight takes effect on the next attempt.
 
