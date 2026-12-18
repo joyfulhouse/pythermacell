@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import contextlib
 import json
 import logging
 from datetime import UTC, datetime
@@ -200,8 +199,9 @@ class AuthenticationHandler:
         flight = self._auth_flight
         if flight is not None and not flight.done():
             flight.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await flight
+            # asyncio.wait() doesn't raise the flight's outcome, but still
+            # propagates a cancellation of the task running __aexit__.
+            await asyncio.wait({flight})
         if self._owns_session and self._session is not None:
             await self._session.close()
 

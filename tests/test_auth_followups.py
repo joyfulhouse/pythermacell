@@ -337,3 +337,32 @@ async def test_rejection_in_closed_state_resets_failure_count(aiohttp_client: An
             await handler.authenticate()
     assert breaker.state is CircuitState.CLOSED
     assert breaker.failure_count == 2
+
+
+async def test_exit_does_not_swallow_its_own_cancellation(aiohttp_client: Any) -> None:
+    client, posts, release = await _gated_login(aiohttp_client, 200, GOOD_LOGIN)
+    handler = _handler(client)
+    waiter = asyncio.ensure_future(handler.authenticate())
+    await _wait_until(lambda: posts)
+    flight = handler._auth_flight
+    assert flight is not None
+
+    # Make the flight ignore cancellation, so __aexit__ stays blocked on it.
+    original_cancel = flight.cancel
+    flight.cancel = lambda msg=None: False  # type: ignore[method-assign]
+    try:
+        exiting = asyncio.ensure_future(handler.__aexit__(None, None, None))
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert not exiting.done()
+        # Let the login finish later, so an implementation that ignores the
+        # cancellation still returns (instead of deadlocking the test).
+        asyncio.get_running_loop().call_later(1.0, release.set)
+        exiting.cancel()
+        # Before the fix, __aexit__ swallowed this cancellation and returned.
+        with pytest.raises(asyncio.CancelledError):
+            await exiting
+    finally:
+        flight.cancel = original_cancel  # type: ignore[method-assign]
+        release.set()
+    assert await waiter is True
