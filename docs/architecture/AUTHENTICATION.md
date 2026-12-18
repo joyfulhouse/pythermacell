@@ -277,6 +277,51 @@ except AuthenticationError:
     pass  # Callback NOT invoked, count still = 2
 ```
 
+## Login Failure Classification
+
+Since 0.4.0b1, a failed `POST /v1/login2` raises one of three classes. Both
+subclasses derive from `AuthenticationError`, so existing `except
+AuthenticationError` clauses behave exactly as before.
+
+| Login result | Raised | Meaning |
+|---|---|---|
+| HTTP 401 | `CredentialsRejectedError` (`status=401`) | Credentials rejected. Ask for new ones. |
+| HTTP 400 with `error_code` 101009 ("Incorrect user name or password", per `docs/api/openapi.yaml`) | `CredentialsRejectedError` (`status=400`) | Credentials rejected. |
+| HTTP 429 | `TransientAuthenticationError` (`status=429`, `retry_after` from a numeric `Retry-After`) | Throttled. Retry later. |
+| HTTP 5xx | `TransientAuthenticationError` (`status`) | Cloud outage. Retry later. |
+| HTTP 200 with a JSON content type whose body is invalid JSON, undecodable, or not a JSON object | `TransientAuthenticationError` (`status=200`) | Malformed response. Retry later. |
+| HTTP 200 with a non-JSON content type (for example an HTML error page) | `ThermacellConnectionError` | Unchanged from earlier releases. |
+| Any other status (for example 403, or 400 with another code), or a 200 without a usable access token or `custom:user_id` | `AuthenticationError` | Unclassified. Not success, and not proof the credentials are wrong. |
+| Timeout / connection failure | `ThermacellTimeoutError` / `ThermacellConnectionError` | Unchanged. |
+
+Error bodies are inspected only for `error_code`; they are never logged or
+copied into exception messages. A 200 response without a valid access token
+and user ID clears the stored authentication state, so a failed relogin never
+pairs a new token with a previous session's user ID. `handle_auth_retry()`
+re-raises the same class it received (with `status` and `retry_after`).
+
+A `CredentialsRejectedError` is raised on the first attempt: a configured
+`ExponentialBackoff` doesn't retry it, so the password isn't re-sent and a later
+503 or timeout can't replace the rejection. It isn't counted toward the
+`CircuitBreaker`, so repeated rejections keep raising `CredentialsRejectedError`
+instead of the breaker's `RuntimeError`. It also clears the stored tokens.
+Transient and unclassified failures are retried and counted as before.
+
+To distinguish them:
+
+```python
+from pythermacell import AuthenticationError, CredentialsRejectedError, TransientAuthenticationError
+
+try:
+    await auth.authenticate()
+except CredentialsRejectedError:
+    ...  # start a reauthentication flow
+except TransientAuthenticationError as err:
+    ...  # retry later; err.retry_after may hold a server hint
+except AuthenticationError:
+    ...  # unclassified: treat as failure, but not as a credential rejection
+```
+
 ## Best Practices
 
 ### 1. Handle Authentication Errors Gracefully
@@ -284,16 +329,24 @@ except AuthenticationError:
 ```python
 from pythermacell.exceptions import (
     AuthenticationError,
+    CredentialsRejectedError,
     ThermacellConnectionError,
-    ThermacellTimeoutError
+    ThermacellTimeoutError,
+    TransientAuthenticationError,
 )
 
 async def safe_authenticate(auth: AuthenticationHandler) -> bool:
     try:
         await auth.authenticate()
         return True
-    except AuthenticationError as e:
+    except CredentialsRejectedError as e:
         print(f"Invalid credentials: {e}")
+        return False
+    except TransientAuthenticationError as e:
+        print(f"Login temporarily unavailable: {e}")
+        return False
+    except AuthenticationError as e:
+        print(f"Login failed: {e}")
         return False
     except ThermacellTimeoutError as e:
         print(f"Request timed out: {e}")
@@ -529,7 +582,9 @@ if __name__ == "__main__":
 - `async force_reauthenticate() -> bool`: Force reauthentication (useful after 401 errors)
 - `should_retry_on_status(status_code: int) -> bool`: Check if a status code (401/403) should trigger retry
 - `async handle_auth_retry(status_code: int) -> None`: Handle automatic retry for 401/403 errors
-  - Raises `AuthenticationError` if reauthentication fails
+  - Raises `CredentialsRejectedError`, `TransientAuthenticationError` or a
+    plain `AuthenticationError` if reauthentication fails, keeping the class
+    of the underlying login failure
 - `is_authenticated() -> bool`: Check if currently authenticated
 - `needs_reauthentication() -> bool`: Check if reauthentication may be needed based on timestamp
 - `clear_authentication() -> None`: Clear all authentication state

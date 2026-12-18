@@ -504,7 +504,9 @@ Endpoint-level documentation lives under [api/](api/README.md).
 
 ```
 ThermacellError (base)
-├── AuthenticationError        - Authentication failures
+├── AuthenticationError        - Authentication failures (unclassified when raised as the base class)
+│   ├── CredentialsRejectedError     - Login explicitly rejected the credentials (401, 400/101009)
+│   └── TransientAuthenticationError - Login could not complete (429, 5xx, malformed body)
 ├── ThermacellConnectionError  - Connection/network errors
 ├── ThermacellTimeoutError     - Request timeouts
 ├── RateLimitError             - Rate limiting errors

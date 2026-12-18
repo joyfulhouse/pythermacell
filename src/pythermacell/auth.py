@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any
 
-from aiohttp import ClientError, ClientSession, ClientTimeout
+from aiohttp import ClientError, ClientResponse, ClientSession, ClientTimeout
 
 from pythermacell.const import (
     BASE64_PADDING_MODULO,
@@ -19,7 +19,13 @@ from pythermacell.const import (
     DEFAULT_TIMEOUT,
     JWT_PARTS_COUNT,
 )
-from pythermacell.exceptions import AuthenticationError, ThermacellConnectionError, ThermacellTimeoutError
+from pythermacell.exceptions import (
+    AuthenticationError,
+    CredentialsRejectedError,
+    ThermacellConnectionError,
+    ThermacellTimeoutError,
+    TransientAuthenticationError,
+)
 
 
 if TYPE_CHECKING:
@@ -29,6 +35,37 @@ if TYPE_CHECKING:
     from pythermacell.resilience import CircuitBreaker, ExponentialBackoff, RateLimiter
 
 _LOGGER = logging.getLogger(__name__)
+
+# RainMaker login error code documented as "Incorrect user name or password"
+# (docs/api/openapi.yaml, POST /v1/login2, HTTP 400).
+_LOGIN_ERROR_INVALID_CREDENTIALS = 101009
+
+
+def _retry_after_seconds(value: str | None) -> int | None:
+    """Return a non-negative integer Retry-After value, or None.
+
+    HTTP-date values and anything else that isn't a plain integer are ignored.
+    """
+    if value is None:
+        return None
+    stripped = value.strip()
+    if not stripped.isascii() or not stripped.isdigit():
+        return None
+    return int(stripped)
+
+
+def _is_invalid_credentials_body(body: object) -> bool:
+    """Check whether a login error body carries the documented rejection code."""
+    if not isinstance(body, dict):
+        return False
+    code = body.get("error_code")
+    if isinstance(code, bool):
+        return False
+    if isinstance(code, int):
+        return code == _LOGIN_ERROR_INVALID_CREDENTIALS
+    if isinstance(code, str):
+        return code.strip() == str(_LOGIN_ERROR_INVALID_CREDENTIALS)
+    return False
 
 
 class AuthenticationHandler:
@@ -213,12 +250,14 @@ class AuthenticationHandler:
                 payload += "=" * padding
 
             decoded_bytes = base64.urlsafe_b64decode(payload)
-            decoded_payload: dict[str, Any] = json.loads(decoded_bytes.decode("utf-8"))
+            decoded_payload: object = json.loads(decoded_bytes.decode("utf-8"))
         except (ValueError, KeyError, json.JSONDecodeError, UnicodeDecodeError) as exc:
             _LOGGER.debug("Failed to decode JWT payload: %s", exc)
             return {}
-        else:
-            return decoded_payload
+        if not isinstance(decoded_payload, dict):
+            _LOGGER.debug("Invalid JWT payload: not a JSON object")
+            return {}
+        return decoded_payload
 
     async def authenticate(self, *, force: bool = False) -> bool:
         """Authenticate with the Thermacell API using username and password.
@@ -234,6 +273,11 @@ class AuthenticationHandler:
         - Exponential backoff will retry failed attempts with delays
         - Rate limiter will respect 429 Retry-After headers
 
+        A `CredentialsRejectedError` is never retried and never counted toward
+        the circuit breaker. It clears the stored authentication state and is
+        raised on the first attempt, so a later attempt can't replace it with
+        a transient error.
+
         Args:
             force: If True, always authenticate even if tokens appear valid.
                 If False (default), skip authentication if already authenticated
@@ -243,10 +287,14 @@ class AuthenticationHandler:
             True if authentication was successful.
 
         Raises:
-            AuthenticationError: If authentication fails (invalid credentials,
-                missing tokens, etc.).
-            TimeoutError: If the request times out.
-            ConnectionError: If a connection error occurs.
+            CredentialsRejectedError: If the API explicitly rejected the
+                credentials (HTTP 401, or HTTP 400 with error code 101009).
+            TransientAuthenticationError: If the login could not complete
+                (HTTP 429, HTTP 5xx, or a malformed response body).
+            AuthenticationError: For any other login failure, such as an
+                undocumented status or a response without tokens.
+            ThermacellTimeoutError: If the request times out.
+            ThermacellConnectionError: If a connection error occurs.
             RuntimeError: If circuit breaker is open.
         """
         self._validate_session()
@@ -279,6 +327,15 @@ class AuthenticationHandler:
                         self._circuit_breaker.record_success()
 
                     return result
+
+                except CredentialsRejectedError:
+                    # A rejection is an answer, not a service failure. Don't
+                    # retry it (re-sending a rejected password helps nothing
+                    # and can lock the account), don't count it toward the
+                    # circuit breaker (an open breaker would hide it behind a
+                    # RuntimeError), and drop the session it invalidates.
+                    self.clear_authentication()
+                    raise
 
                 except (AuthenticationError, ThermacellTimeoutError, ThermacellConnectionError) as exc:
                     last_exception = exc
@@ -322,7 +379,9 @@ class AuthenticationHandler:
             True if authentication was successful.
 
         Raises:
-            AuthenticationError: If authentication fails.
+            CredentialsRejectedError: If the credentials were rejected.
+            TransientAuthenticationError: If the login could not complete.
+            AuthenticationError: For any other login failure.
             ThermacellTimeoutError: If the request times out.
             ThermacellConnectionError: If a connection error occurs.
         """
@@ -340,41 +399,40 @@ class AuthenticationHandler:
             session = self._validate_session()
 
             async with session.post(url, json=data, timeout=timeout) as response:
-                # Handle rate limiting
-                if response.status == HTTPStatus.TOO_MANY_REQUESTS and self._rate_limiter is not None:
-                    retry_after = response.headers.get("Retry-After")
-                    delay = self._rate_limiter.get_retry_delay(response.status, retry_after)
-                    _LOGGER.warning("Rate limited, waiting %.2fs before retry", delay)
-                    await asyncio.sleep(delay)
-                    msg = f"Rate limited (status {response.status})"
-                    raise AuthenticationError(msg)
+                await self._raise_for_login_status(response)
+                status = response.status
 
-                if response.status == HTTPStatus.UNAUTHORIZED:
-                    msg = "Authentication failed: Invalid credentials"
-                    raise AuthenticationError(msg)
+                try:
+                    auth_data = await response.json()
+                except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+                    msg = "Invalid JSON in authentication response"
+                    raise TransientAuthenticationError(msg, status=status) from exc
 
-                if response.status != HTTPStatus.OK:
-                    msg = f"Authentication failed with status {response.status}"
-                    raise AuthenticationError(msg)
+                if not isinstance(auth_data, dict):
+                    msg = "Unexpected authentication response format"
+                    raise TransientAuthenticationError(msg, status=status)
 
-                auth_data = await response.json()
-
-                # Extract access token
-                self.access_token = auth_data.get("accesstoken")
-                if not self.access_token:
+                # Extract both values from this response before storing either,
+                # so a failed login never pairs a new token with a previous
+                # session's user ID.
+                access_token = auth_data.get("accesstoken")
+                if not isinstance(access_token, str) or not access_token:
+                    self.clear_authentication()
                     msg = "Missing access token in authentication response"
                     raise AuthenticationError(msg)
 
-                # Extract user ID from ID token
+                user_id: object = None
                 id_token = auth_data.get("idtoken")
-                if id_token:
-                    id_payload = self._decode_jwt_payload(id_token)
-                    if id_payload:
-                        self.user_id = id_payload.get("custom:user_id")
+                if isinstance(id_token, str) and id_token:
+                    user_id = self._decode_jwt_payload(id_token).get("custom:user_id")
 
-                if not self.user_id:
+                if not isinstance(user_id, str) or not user_id:
+                    self.clear_authentication()
                     msg = "Failed to extract user ID from token"
                     raise AuthenticationError(msg)
+
+                self.access_token = access_token
+                self.user_id = user_id
 
                 # Track when authentication occurred
                 self.last_authenticated_at = datetime.now(UTC)
@@ -395,9 +453,53 @@ class AuthenticationHandler:
             msg = f"Failed to connect to API: {exc}"
             raise ThermacellConnectionError(msg) from exc
 
-        except json.JSONDecodeError as exc:
-            msg = f"Invalid JSON response from API: {exc}"
-            raise AuthenticationError(msg) from exc
+    async def _raise_for_login_status(self, response: ClientResponse) -> None:
+        """Raise the classified error for a non-200 login response.
+
+        Raises:
+            TransientAuthenticationError: For HTTP 429 and HTTP 5xx.
+            CredentialsRejectedError: For HTTP 401, and HTTP 400 with the
+                documented invalid-credentials error code.
+            AuthenticationError: For any other non-200 status.
+        """
+        status = response.status
+
+        if status == HTTPStatus.TOO_MANY_REQUESTS:
+            retry_after_header = response.headers.get("Retry-After")
+            # Handle rate limiting
+            if self._rate_limiter is not None:
+                delay = self._rate_limiter.get_retry_delay(status, retry_after_header)
+                _LOGGER.warning("Rate limited, waiting %.2fs before retry", delay)
+                await asyncio.sleep(delay)
+            msg = f"Rate limited (status {status})"
+            raise TransientAuthenticationError(msg, status=status, retry_after=_retry_after_seconds(retry_after_header))
+
+        if status == HTTPStatus.UNAUTHORIZED:
+            msg = "Authentication failed: Invalid credentials"
+            raise CredentialsRejectedError(msg, status=status)
+
+        if status >= HTTPStatus.INTERNAL_SERVER_ERROR:
+            msg = f"Authentication failed with status {status}"
+            raise TransientAuthenticationError(msg, status=status)
+
+        if status != HTTPStatus.OK:
+            if status == HTTPStatus.BAD_REQUEST and _is_invalid_credentials_body(await self._read_error_body(response)):
+                msg = "Authentication failed: Invalid credentials"
+                raise CredentialsRejectedError(msg, status=status)
+            msg = f"Authentication failed with status {status}"
+            raise AuthenticationError(msg)
+
+    @staticmethod
+    async def _read_error_body(response: ClientResponse) -> object:
+        """Read a login error body as JSON, or None if it isn't JSON.
+
+        The body is only inspected for its documented `error_code`. It is never
+        logged or included in an exception message.
+        """
+        try:
+            return await response.json(content_type=None)
+        except (ClientError, ValueError, UnicodeDecodeError):
+            return None
 
     async def ensure_authenticated(self) -> None:
         """Ensure valid authentication, only reauthenticating if necessary.
@@ -490,8 +592,12 @@ class AuthenticationHandler:
             status_code: HTTP status code that triggered the retry.
 
         Raises:
-            AuthenticationError: If reauthentication fails or status indicates
-                persistent authentication failure.
+            CredentialsRejectedError: If reauthentication was explicitly rejected.
+            TransientAuthenticationError: If reauthentication could not complete
+                (HTTP 429, HTTP 5xx, or a malformed response).
+            AuthenticationError: If reauthentication failed for another reason.
+            ThermacellTimeoutError: If the reauthentication request timed out.
+            ThermacellConnectionError: If the reauthentication request could not connect.
 
         Example:
             response = await session.get(url, headers={"Authorization": auth.access_token})
@@ -509,10 +615,16 @@ class AuthenticationHandler:
             status_code,
         )
 
-        # Force reauthentication
+        # Force reauthentication. Keep the failure's classification: a
+        # transient login failure must not look like rejected credentials.
         try:
             await self.force_reauthenticate()
-        except AuthenticationError:
-            # Reauthentication failed - credentials are invalid
+        except CredentialsRejectedError as exc:
             msg = f"Reauthentication failed after receiving status {status_code}. Credentials may be invalid."
+            raise CredentialsRejectedError(msg, status=exc.status) from None
+        except TransientAuthenticationError as exc:
+            msg = f"Reauthentication after receiving status {status_code} could not complete. Retry later."
+            raise TransientAuthenticationError(msg, status=exc.status, retry_after=exc.retry_after) from None
+        except AuthenticationError:
+            msg = f"Reauthentication failed after receiving status {status_code}. Cause unclassified."
             raise AuthenticationError(msg) from None
