@@ -177,7 +177,9 @@ class ThermacellClient:
         Shuts down all devices (stops auto-refresh and command queues) and closes the API client.
         Every device is shut down and the API client is always exited, even if
         one step fails or the exit is cancelled. A cancellation is re-raised
-        first; otherwise the first error is raised and later ones are logged.
+        first. An exception from the ``async with`` body is never replaced by a
+        shutdown error. Otherwise the first shutdown error is raised. Errors
+        that are not raised are logged.
 
         Args:
             exc_type: Exception type if an exception occurred.
@@ -191,6 +193,8 @@ class ThermacellClient:
             device._request_stop_auto_refresh()
         cancelled: asyncio.CancelledError | None = None
         errors: list[Exception] = []
+        to_raise: Exception | None = None
+        completed = False  # stays False if a BaseException escapes the device loop
         try:
             # Shutdown all devices (stops auto-refresh and command queues).
             # A failure or cancellation on one device doesn't skip the others.
@@ -201,6 +205,7 @@ class ThermacellClient:
                     cancelled = cancelled or exc
                 except Exception as exc:
                     errors.append(exc)
+            completed = True
         finally:
             # Exit API context (closes owned sessions) even if shutdown failed
             try:
@@ -209,14 +214,19 @@ class ThermacellClient:
                 cancelled = cancelled or exc
             except Exception as exc:
                 errors.append(exc)
-        # A cancellation wins; then the first error. Nothing is dropped silently.
-        suppressed = errors if cancelled is not None else errors[1:]
-        for error in suppressed:
-            _LOGGER.error("Error during client shutdown (not raised)", exc_info=error)
+            # Precedence: an escaping BaseException, a cancellation, the
+            # exception that ended the async-with body (propagated by returning
+            # normally), then the first shutdown error. Everything not raised is logged here, in
+            # finally, so it is logged even if a BaseException escapes.
+            if completed and cancelled is None and exc_val is None and errors:
+                to_raise = errors[0]
+            for error in errors:
+                if error is not to_raise:
+                    _LOGGER.error("Error during client shutdown (not raised)", exc_info=error)
         if cancelled is not None:
             raise cancelled
-        if errors:
-            raise errors[0]
+        if to_raise is not None:
+            raise to_raise
 
     async def _get_node_ids(self) -> list[str]:
         """Return account node IDs, using cached membership only during cloud outages.

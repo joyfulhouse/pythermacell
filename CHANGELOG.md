@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A cancellation caught during `ThermacellClient.__aexit__` is no longer
   replaced by an error from exiting the API client; the cancellation is
   re-raised and the error is logged.
+- An exception raised inside `async with ThermacellClient(...)` is no longer
+  replaced by a shutdown error on exit; it propagates unchanged and the
+  shutdown errors are logged. Shutdown errors are also logged when a
+  non-`Exception` `BaseException` escapes the exit.
 
 ## [0.4.0b3] - 2026-12-18
 

@@ -437,3 +437,32 @@ async def test_cancellation_wins_over_device_error(caplog: pytest.LogCaptureFixt
     finally:
         gate.set()
         await slow.stop_auto_refresh()
+
+
+async def test_body_exception_is_not_replaced_by_shutdown_error(caplog: pytest.LogCaptureFixture) -> None:
+    """A failing shutdown must not hide the exception that ended the async-with body."""
+    broken, _ = _queued_device(fails=RuntimeError("queue broke"))
+    client = ThermacellClient(username="u", password="p")
+    client._devices = {"broken": broken}
+    client._api.__aexit__ = AsyncMock()  # type: ignore[method-assign]
+    body_error = CredentialsRejectedError("rejected", status=401)
+    with caplog.at_level(logging.ERROR, logger="pythermacell.client"):
+        # Returning normally (falsy) lets the body's exception propagate unchanged.
+        assert not await client.__aexit__(type(body_error), body_error, None)
+    assert any(r.exc_info and isinstance(r.exc_info[1], RuntimeError) for r in caplog.records)
+
+
+class _Abort(BaseException):
+    """Non-Exception BaseException that asyncio passes through like any error."""
+
+
+async def test_collected_errors_are_logged_when_a_base_exception_escapes(caplog: pytest.LogCaptureFixture) -> None:
+    first, _ = _queued_device(fails=RuntimeError("queue broke"))
+    second, _ = _queued_device(fails=_Abort())
+    client = ThermacellClient(username="u", password="p")
+    client._devices = {"one": first, "two": second}
+    client._api.__aexit__ = AsyncMock()  # type: ignore[method-assign]
+    with caplog.at_level(logging.ERROR, logger="pythermacell.client"), pytest.raises(_Abort):
+        await client.__aexit__(None, None, None)
+    client._api.__aexit__.assert_awaited_once()
+    assert any(r.exc_info and isinstance(r.exc_info[1], RuntimeError) for r in caplog.records)
