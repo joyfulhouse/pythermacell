@@ -14,7 +14,7 @@ offline-startup behavior changes.
 
 ### Fixed
 - `ThermacellClient.__aexit__` shuts down every device and always exits the
-  API client even if one device's shutdown raises; it then raises the first
+  API client even if one device's shutdown raises an error or is cancelled; it then raises the first
   error and logs any others. Before, a failing device skipped the command-queue
   shutdown of every later device.
 - A cancellation caught during `ThermacellClient.__aexit__` is no longer
@@ -27,8 +27,8 @@ offline-startup behavior changes.
   while exiting the API client.
 
 ### Dependencies
-- Lock file refresh for the production dependency group (#93). No change to
-  declared requirements.
+- Development tool lock refresh (#93: mypy, Ruff, types-protobuf and their
+  transitive dependencies). No change to declared requirements.
 
 ## [0.4.0b3] - 2026-12-18
 
