@@ -18,7 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An exception raised inside `async with ThermacellClient(...)` is no longer
   replaced by a shutdown error on exit; it propagates unchanged and the
   shutdown errors are logged. Shutdown errors are also logged when a
-  non-`Exception` `BaseException` escapes the exit.
+  non-`Exception` `BaseException` escapes the exit, including one raised
+  while exiting the API client.
 
 ## [0.4.0b3] - 2026-12-18
 

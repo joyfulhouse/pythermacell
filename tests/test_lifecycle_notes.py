@@ -466,3 +466,17 @@ async def test_collected_errors_are_logged_when_a_base_exception_escapes(caplog:
         await client.__aexit__(None, None, None)
     client._api.__aexit__.assert_awaited_once()
     assert any(r.exc_info and isinstance(r.exc_info[1], RuntimeError) for r in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_collected_errors_are_logged_when_api_exit_raises_a_base_exception(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    device, _ = _queued_device(fails=RuntimeError("queue broke"))
+    client = ThermacellClient(username="u", password="p")
+    client._devices = {"one": device}
+    client._api.__aexit__ = AsyncMock(side_effect=_Abort())  # type: ignore[method-assign]
+    with caplog.at_level(logging.ERROR, logger="pythermacell.client"), pytest.raises(_Abort):
+        await client.__aexit__(None, None, None)
+    client._api.__aexit__.assert_awaited_once()
+    assert any(r.exc_info and isinstance(r.exc_info[1], RuntimeError) for r in caplog.records)
