@@ -85,7 +85,7 @@ from pythermacell.resilience import (
 )
 
 
-__version__ = "0.4.0b3"
+__version__ = "0.4.0b4"
 
 __all__ = [
     "AuthenticationError",

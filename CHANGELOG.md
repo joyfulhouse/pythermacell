@@ -7,9 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0b4] - 2026-12-21
+
+Pre-release. Client exit follow-ups to 0.4.0b3 (#92, #94). No local-control or
+offline-startup behavior changes.
+
 ### Fixed
 - `ThermacellClient.__aexit__` shuts down every device and always exits the
-  API client even if one device's shutdown raises; it then raises the first
+  API client even if one device's shutdown raises an error or is cancelled; it then raises the first
   error and logs any others. Before, a failing device skipped the command-queue
   shutdown of every later device.
 - A cancellation caught during `ThermacellClient.__aexit__` is no longer
@@ -20,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   shutdown errors are logged. Shutdown errors are also logged when a
   non-`Exception` `BaseException` escapes the exit, including one raised
   while exiting the API client.
+
+### Dependencies
+- Development tool lock refresh (#93: mypy, Ruff, types-protobuf and their
+  transitive dependencies). No change to declared requirements.
 
 ## [0.4.0b3] - 2026-12-18
 
