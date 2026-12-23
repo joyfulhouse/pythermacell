@@ -120,7 +120,8 @@ if auth.should_retry_on_status(response.status):
         # Retry the API call with new token
         response = await session.get(url, headers={"Authorization": auth.access_token})
     except AuthenticationError as e:
-        # Reauthentication failed - credentials are invalid
+        # Reauthentication failed. Only CredentialsRejectedError means the
+        # credentials are wrong (see "Login Failure Classification")
         print(f"Persistent auth failure: {e}")
         raise
 ```
@@ -311,9 +312,11 @@ state a rejection resets the consecutive-failure count (so 503, 503, 401, 503,
 503 at threshold 3 stays CLOSED). It also clears the stored tokens. Transient and unclassified failures are retried and counted as
 before.
 
-Since 0.4.0b2, concurrent `authenticate()`, `force_reauthenticate()` and
-`handle_auth_retry()` callers share one login attempt (single flight): the
-password is sent once and every caller gets the same result or exception. A
+Since 0.4.0b2, `authenticate()`, `force_reauthenticate()` and
+`handle_auth_retry()` calls that overlap share one login attempt (single
+flight): the password is sent once and every caller gets the same result or
+exception. A call that starts after that attempt has finished logs in again, so
+requests whose 401s arrive far apart can still cause more than one login. A
 cancelled caller stops waiting without cancelling the shared attempt; leaving
 the handler's context cancels an attempt still in flight, and callers still
 waiting on it get `ThermacellConnectionError` (since 0.4.0b3; before, a bare
@@ -325,6 +328,7 @@ A rejection also surfaces from device polling: `ThermacellDevice.refresh()`
 and `ThermacellClient.refresh_all()` raise `CredentialsRejectedError` instead
 of returning `False` or swallowing it, and auto-refresh stops and records it in
 `ThermacellDevice.auto_refresh_error`. Transient failures still return `False`.
+`ThermacellClient.get_device()` raises it too when it refreshes a cached device.
 
 To distinguish them:
 
@@ -404,7 +408,7 @@ async def make_api_request_with_retry(auth: AuthenticationHandler, url: str):
             await auth.handle_auth_retry(response.status)
             response = await session.get(url, headers={"Authorization": auth.access_token})
         except AuthenticationError:
-            # Credentials are invalid - cannot recover
+            # Only CredentialsRejectedError means the credentials are wrong
             raise
 
     return response

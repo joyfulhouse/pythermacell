@@ -37,9 +37,10 @@ The tested 5.4.7 hubs advertised no local-control service (see
   other failure (other 4xx, a 200 without usable tokens) stays a plain
   `AuthenticationError`. Both subclasses derive from `AuthenticationError`,
   and `handle_auth_retry()` keeps the class. Timeouts and connection errors
-  raise `ThermacellTimeoutError` and `ThermacellConnectionError`. HA still
-  maps every `AuthenticationError` to `ConfigEntryAuthFailed` and every other
-  startup failure to `ConfigEntryNotReady`; it doesn't use the new classes yet.
+  raise `ThermacellTimeoutError` and `ThermacellConnectionError`.
+  thermacell_liv 2.1.0 maps every `AuthenticationError` to
+  `ConfigEntryAuthFailed` and every other startup failure to
+  `ConfigEntryNotReady`; it doesn't use the new classes.
   (Before 0.4.0b1, all of these raised a plain `AuthenticationError`.)
 - The runtime transport accepts every advertised scheme (0, 1, or 2 with patch
   0 or 1). It reads the Security 2 patch version on every connect from the

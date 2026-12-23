@@ -12,6 +12,7 @@ import logging
 
 from pythermacell import (
     AuthenticationError,
+    CredentialsRejectedError,
     ThermacellClient,
     ThermacellConnectionError,
     ThermacellTimeoutError,
@@ -117,7 +118,10 @@ async def main() -> None:
 
     except AuthenticationError as e:
         print(f"\n❌ Authentication failed: {e}")
-        print("   Check your username and password")
+        if isinstance(e, CredentialsRejectedError):
+            print("   Check your username and password")
+        else:
+            print("   The credentials were not rejected; try again later")
 
     except ThermacellTimeoutError as e:
         print(f"\n❌ Request timed out: {e}")

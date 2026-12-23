@@ -189,6 +189,14 @@ class TestTransientFailures:
         assert info.value.status == 429
         assert info.value.retry_after == expected
 
+    async def test_429_with_unconvertible_retry_after(self, aiohttp_client: Any) -> None:
+        # More digits than int() accepts (sys.get_int_max_str_digits(), 4300).
+        client = await _start(aiohttp_client, _fixed(429, "{}", **{"Retry-After": "9" * 5000}))
+        with pytest.raises(TransientAuthenticationError) as info:
+            await _handler(client).authenticate()
+        assert info.value.status == 429
+        assert info.value.retry_after is None
+
     async def test_429_without_retry_after(self, aiohttp_client: Any) -> None:
         client = await _start(aiohttp_client, _fixed(429, "{}"))
         with pytest.raises(TransientAuthenticationError) as info:
