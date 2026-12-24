@@ -279,37 +279,28 @@ Every PR triggers:
    - Mypy type checking
 
 2. **Unit Tests**
-   - Runs on Python 3.13 and 3.14
-   - Must pass with >90% coverage
+   - Run on Python 3.13 with protobuf 5, 6 and 7
 
-3. **Integration Tests** (main branch only)
-   - Requires admin approval
-   - Uses GitHub Secrets for credentials
-   - Tests against real API
+3. **Build Package**
+   - Checks that every file states the same version
+   - Builds, installs and imports the package
+
+Integration tests change real hubs, so they run only when somebody starts the CI
+workflow by hand with `run_integration_tests` enabled.
 
 ### Pipeline Stages
 
 ```
-Pull Request → Lint → Unit Tests → Merge
-                                     ↓
-Main Branch → Lint → Unit Tests → Integration Tests*
-                                     ↓
-Tag (v*.*.*)  → Lint → Unit Tests → Integration Tests* → TestPyPI → PyPI
-
-* Requires manual approval
+Pull request, push to main → Lint, Unit Tests, Build Package
+GitHub release (tag v*.*.*) → Version check, Build, Unit Tests → TestPyPI and PyPI
 ```
-
-### Environment Protection
-
-- **integration-tests**: Requires manual approval
-- **testpypi**: Automatic on version tags
-- **pypi**: Requires manual approval after TestPyPI
 
 ## Release Process
 
 ### 1. Update Version
 
-Update version in `pyproject.toml` and `src/pythermacell/__init__.py`:
+Update the version in `pyproject.toml` and `src/pythermacell/__init__.py`, then run
+`uv lock` to update `uv.lock`. CI fails if the three differ.
 
 ```python
 __version__ = "0.2.0"
@@ -333,30 +324,20 @@ Add release notes to `CHANGELOG.md`:
 - Improved error handling
 ```
 
-### 3. Create Tag
+### 3. Merge
 
-```bash
-git add pyproject.toml src/pythermacell/__init__.py CHANGELOG.md
-git commit -m "chore: Bump version to 0.2.0"
-git tag -a v0.2.0 -m "Release version 0.2.0"
-git push origin main --tags
-```
+Open a pull request with the changed files and merge it when CI is green.
 
-### 4. Automated Publishing
-
-The CI pipeline will:
-1. Run all tests
-2. Publish to TestPyPI
-3. Wait for manual approval
-4. Publish to PyPI
-
-### 5. Create GitHub Release
+### 4. Create GitHub Release
 
 1. Go to https://github.com/joyfulhouse/pythermacell/releases
-2. Click "Create a new release"
-3. Select the tag (v0.2.0)
-4. Copy CHANGELOG entry
-5. Publish release
+2. Click "Draft a new release"
+3. Create the tag `v0.2.0` on the merge commit in `main`
+4. Copy the CHANGELOG entry
+5. Publish the release
+
+Publishing the release starts the upload to TestPyPI and PyPI without a further
+approval. It is refused if the tag doesn't match the package version.
 
 ## Project Structure
 

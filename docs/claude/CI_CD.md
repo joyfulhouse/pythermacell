@@ -1,6 +1,6 @@
 # CI/CD Pipeline Documentation
 
-**Last Updated**: 2025-11-19
+**Last Updated**: 2026-12-24
 
 This document describes the Continuous Integration and Continuous Deployment (CI/CD) pipeline for the pythermacell project.
 
@@ -23,9 +23,9 @@ The pythermacell project uses GitHub Actions for CI/CD with two separate workflo
 ### Pipeline Philosophy
 
 - **Fast feedback**: Linting and unit tests run on every commit
-- **Safe merges**: Integration tests required before merging to main
+- **Safe merges**: Lint, unit tests and the package build are required before merging to main
 - **Controlled releases**: Publishing requires manual GitHub release creation
-- **Quality gates**: All checks must pass before deployment
+- **Quality gates**: The version check, the package build and the unit tests must pass before anything is uploaded
 
 ## Workflows
 
@@ -48,25 +48,27 @@ Runs code quality checks:
 
 #### Test Job
 Runs unit tests:
-- Tests on Python 3.13 and 3.14
+- Tests on Python 3.13 with protobuf 5, 6 and 7
 - Coverage reporting to Codecov
 - Minimum 90% coverage target
 
-**Requirements**:
-- Python 3.13, 3.14
-- >90% test coverage
+**Requirements**: Python 3.13
+
+#### Build Package Job
+- Checks that every file states the same version (`.github/scripts/check_release.py`)
+- Builds the package, then installs and imports the wheel
+
+**Requirements**: Python 3.13
 
 #### Integration Test Job
-Runs integration tests against real Thermacell API:
-- Requires manual approval (environment protection)
+Runs integration tests against the real Thermacell API and changes real hubs:
+- Runs only when somebody starts the workflow by hand with `run_integration_tests` enabled
 - Uses GitHub Secrets for credentials
-- Only runs on PRs to main and main branch pushes
 
 **Requirements**:
 - Python 3.13
 - GitHub Secrets configured
 - Environment: `integration-tests`
-- Manual approval required
 
 ### 2. Publish Pipeline (`.github/workflows/publish.yml`)
 
@@ -85,17 +87,20 @@ Runs integration tests against real Thermacell API:
 
 CI runs the same version check and build on every PR.
 
+Lint and type checks don't run here, and nothing checks that CI passed on the
+tagged commit, so release only commits that are green on `main`.
+
 #### Publish to TestPyPI
-- Builds Python package
+- Downloads the package from Build Package
 - Publishes to https://test.pypi.org/
 - Uses OIDC for authentication (no API tokens needed)
 
 **Requirements**:
-- All tests pass
+- Build Package successful
 - Environment: `testpypi`
 
 #### Publish to PyPI
-- Builds Python package
+- Downloads the package from Build Package
 - Publishes to https://pypi.org/
 - Uses OIDC for authentication
 
@@ -107,29 +112,25 @@ CI runs the same version check and build on every PR.
 
 ### integration-tests
 
-**Protection Rules**:
-- ✅ Required reviewers: 1
-- ✅ Wait timer: None
-- ✅ Deployment branches: All branches
+**Protection Rules**: None. The job runs only when somebody starts the CI workflow
+by hand with `run_integration_tests` enabled.
 
 **Secrets**:
 - `THERMACELL_USERNAME` - Thermacell account email
 - `THERMACELL_PASSWORD` - Thermacell account password
 - `THERMACELL_API_BASE_URL` - API base URL (https://api.iot.thermacell.com)
-- `THERMACELL_TEST_NODE_ID` - Optional specific device ID
 
-**Purpose**: Prevents integration tests from running automatically, requiring manual approval to test against real hardware/API.
+**Purpose**: Account access for the integration tests, which change real hubs.
 
 ### testpypi
 
-**Protection Rules**:
-- ❌ No required reviewers (automatic)
-- ❌ No wait timer
-- ✅ Deployment branches: All branches
+**Protection Rules**: None
 
 **Secrets**: None (uses OIDC)
 
-**Purpose**: Automatic test publishing to verify package builds correctly before PyPI release.
+**Purpose**: Test uploads. A release uploads here and to PyPI at the same time, so
+this doesn't check the package before it reaches PyPI. To try an upload first, start
+`publish.yml` by hand with `testpypi`.
 
 **OIDC Configuration**:
 1. Go to https://test.pypi.org/manage/account/publishing/
@@ -139,14 +140,15 @@ CI runs the same version check and build on every PR.
 
 ### pypi
 
-**Protection Rules**:
-- ✅ Required reviewers: 1
-- ✅ Wait timer: None
-- ✅ Deployment branches: `main` only
+**Protection Rules**: None, so publishing a GitHub release uploads to PyPI without
+an approval. The tag check in `publish.yml` prevents mistakes, but a manual run
+uses the workflow file of the chosen ref. To enforce the rule, limit deployments
+to tags `v*` in the environment settings. Don't limit them to `main`: releases run
+on the tag.
 
 **Secrets**: None (uses OIDC)
 
-**Purpose**: Production PyPI releases require manual approval as final safety check.
+**Purpose**: Production PyPI releases.
 
 **OIDC Configuration**:
 1. Go to https://pypi.org/manage/account/publishing/
@@ -161,45 +163,16 @@ CI runs the same version check and build on every PR.
 Configure at: https://github.com/joyfulhouse/pythermacell/settings/branch_protection_rules
 
 **Required Status Checks**:
-- ✅ `lint` - Linting & Type Checking
-- ✅ `test (3.13)` - Unit Tests (Python 3.13)
-- ✅ `test (3.14)` - Unit Tests (Python 3.14)
-- ✅ `integration-test` - Integration Tests
+- ✅ `CI Success` - all CI jobs, including Build Package
+- ✅ `Lint & Type Check`
+- ✅ `Unit Tests`
 
 **Branch Rules**:
 - ✅ Require status checks to pass before merging
 - ✅ Require branches to be up to date before merging
-- ✅ Require linear history (no merge commits)
-- ✅ Require signed commits (recommended)
+- ✅ Rules also apply to administrators
 - ❌ Allow force pushes: Disabled
 - ❌ Allow deletions: Disabled
-
-**Merge Options**:
-- ✅ Allow squash merging
-- ❌ Allow merge commits
-- ❌ Allow rebase merging
-
-### Setting Up Branch Protection
-
-```bash
-# Using GitHub CLI
-gh api repos/joyfulhouse/pythermacell/branches/main/protection \
-  --method PUT \
-  --field required_status_checks[strict]=true \
-  --field required_status_checks[contexts][]=lint \
-  --field required_status_checks[contexts][]="test (3.13)" \
-  --field required_status_checks[contexts][]="test (3.14)" \
-  --field required_status_checks[contexts][]=integration-test \
-  --field enforce_admins=true \
-  --field required_pull_request_reviews[required_approving_review_count]=1 \
-  --field restrictions=null
-```
-
-Or manually via GitHub UI:
-1. Go to Settings → Branches
-2. Click "Add branch protection rule"
-3. Branch name pattern: `main`
-4. Enable settings as listed above
 
 ## Publishing Process
 
@@ -216,8 +189,9 @@ __version__ = "0.2.0"
 # Commit changes
 git add pyproject.toml src/pythermacell/__init__.py uv.lock CHANGELOG.md
 git commit -m "chore: Bump version to 0.2.0"
-git push origin main
 ```
+
+Open a pull request and merge it when CI is green. Direct pushes to `main` are refused.
 
 ### 2. Create GitHub Release
 
@@ -254,9 +228,8 @@ pip install pythermacell==0.2.0
 
 ## Secrets Management
 
-### Repository Secrets
-
-Stored at: https://github.com/joyfulhouse/pythermacell/settings/secrets/actions
+The integration tests read their secrets from the `integration-tests` environment:
+https://github.com/joyfulhouse/pythermacell/settings/environments
 
 #### Current Secrets
 
@@ -265,7 +238,6 @@ Stored at: https://github.com/joyfulhouse/pythermacell/settings/secrets/actions
 | `THERMACELL_USERNAME` | integration-tests | Thermacell account email | GitHub CLI |
 | `THERMACELL_PASSWORD` | integration-tests | Thermacell account password | GitHub CLI |
 | `THERMACELL_API_BASE_URL` | integration-tests | API base URL | GitHub CLI |
-| `THERMACELL_TEST_NODE_ID` | integration-tests | Optional device ID | GitHub CLI |
 
 #### Adding/Updating Secrets
 
@@ -275,18 +247,21 @@ Using GitHub CLI:
 # Set secret
 gh secret set THERMACELL_USERNAME \
   --body "your@email.com" \
+  --env integration-tests \
   --repo joyfulhouse/pythermacell
 
 # List secrets
-gh secret list --repo joyfulhouse/pythermacell
+gh secret list --env integration-tests --repo joyfulhouse/pythermacell
 
 # Delete secret
-gh secret delete THERMACELL_USERNAME --repo joyfulhouse/pythermacell
+gh secret delete THERMACELL_USERNAME --env integration-tests --repo joyfulhouse/pythermacell
 ```
 
+Without `--env`, these commands use repository secrets, which every workflow job can read.
+
 Using GitHub UI:
-1. Go to Settings → Secrets and variables → Actions
-2. Click "New repository secret"
+1. Go to Settings → Environments → `integration-tests`
+2. Click "Add environment secret"
 3. Name: `THERMACELL_USERNAME`
 4. Value: `your@email.com`
 5. Click "Add secret"
@@ -338,8 +313,7 @@ Using GitHub UI:
 **Solution**:
 1. Ensure all required checks are passing
 2. Branch must be up-to-date with main
-3. Integration test approval required
-4. Check for merge conflicts
+3. Check for merge conflicts
 
 ## Monitoring
 

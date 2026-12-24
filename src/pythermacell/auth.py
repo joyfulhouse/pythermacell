@@ -670,7 +670,7 @@ class AuthenticationHandler:
         Raises:
             CredentialsRejectedError: If reauthentication was explicitly rejected.
             TransientAuthenticationError: If reauthentication could not complete
-                (HTTP 429, HTTP 5xx, or a malformed response).
+                (HTTP 429, HTTP 5xx, a malformed response, or a redirect).
             AuthenticationError: If reauthentication failed for another reason.
             ThermacellTimeoutError: If the reauthentication request timed out.
             ThermacellConnectionError: If the reauthentication request could not connect.

@@ -1,7 +1,7 @@
 # CI/CD Pipeline Improvements
 
 **Date**: 2025-11-19
-**Status**: ✅ Production Ready
+**Status**: Historical record. For the current pipeline, see [CI_CD.md](CI_CD.md).
 
 This document outlines the improvements made to the CI/CD pipeline following industry best practices.
 
