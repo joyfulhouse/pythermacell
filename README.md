@@ -169,7 +169,7 @@ the property of their respective owners.
 
 ## Login Failures
 
-Since 0.4.0, a failed login says whether the credentials were rejected, when that is known. `CredentialsRejectedError` means the username or password was rejected; `TransientAuthenticationError` means the login could not complete (HTTP 429, HTTP 5xx or a malformed response), so retry later. Both are subclasses of `AuthenticationError`. See [Login Failure Classification](docs/architecture/AUTHENTICATION.md#login-failure-classification).
+Since 0.4.0, a failed login says whether the credentials were rejected, when that is known. `CredentialsRejectedError` means the username or password was rejected; `TransientAuthenticationError` means the login could not complete (HTTP 429, HTTP 5xx, a redirect or a malformed response), so retry later. Both are subclasses of `AuthenticationError`. See [Login Failure Classification](docs/architecture/AUTHENTICATION.md#login-failure-classification).
 
 ## Native Services and LAN Control
 

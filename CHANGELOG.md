@@ -7,12 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-24
+
+Bug fixes for login, shutdown and the circuit breaker. No API changes; declared
+requirements are unchanged from 0.4.0.
+
+### Security
+- The login request no longer follows redirects, which could have sent the
+  password to another address. A redirected login raises
+  `TransientAuthenticationError`.
+
 ### Fixed (#100)
 - A queued power or LED command that is being sent when its device or the client
   shuts down ends at once with `ThermacellConnectionError`, because the device
   may have received it. Before, its caller waited for the 10-second command
-  timeout and got a `TimeoutError`. A queued command that arrives during the
-  shutdown returns `False` and isn't sent.
+  timeout and got a `TimeoutError`. A command that arrives while the device's
+  command queue is stopping returns `False` and isn't sent.
 - Cancelling `flush_commands()` no longer leaves callers waiting: the command
   being sent raises `ThermacellConnectionError`, and the ones not sent yet return
   `False`.
@@ -25,10 +35,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A request whose 401 or 403 arrives after another request has already logged in
   again retries with the new token instead of sending the password again.
 
-### Security
-- The login request no longer follows redirects, which could have sent the
-  password to another address. A redirected login raises
-  `TransientAuthenticationError`.
+### Validation
+- Nothing in 0.4.1 was tested against a real hub or the live Thermacell service.
+  The fixes were tested with simulated servers.
+- Unchanged: LAN control is experimental and tested only against simulators, and
+  offline startup is unsupported (#76).
+
+### Known Limitations
+- After a login that failed there is no new token, so each 401 that arrives later
+  can send the password once more.
+- `start_auto_refresh()` called while `ThermacellDevice.shutdown()` is still
+  running can start a poller that survives that shutdown. Exiting the client
+  stops it.
 
 ## [0.4.0] - 2026-12-23
 
