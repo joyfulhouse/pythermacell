@@ -229,6 +229,23 @@ class TestSingleFlightAuthentication:
         with pytest.raises(asyncio.CancelledError):
             await first
 
+    async def test_failed_flight_after_cancelled_waiter_is_not_reported_to_the_loop(self, aiohttp_client: Any) -> None:
+        client, posts, release = await _gated_login(aiohttp_client, 401, {})
+        handler = _handler(client)
+        reported: list[dict[str, Any]] = []
+        asyncio.get_running_loop().set_exception_handler(lambda _loop, context: reported.append(context))
+        waiter = asyncio.ensure_future(handler.authenticate())
+        await _wait_until(lambda: posts)
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+        release.set()
+        await _wait_until(lambda: handler._auth_flight is None)
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert posts == [401]
+        assert reported == []
+
 
 # ---------------------------------------------------------------------------
 # (3) a rejection in HALF_OPEN is a service response, not a stuck probe

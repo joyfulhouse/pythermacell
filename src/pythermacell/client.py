@@ -344,6 +344,10 @@ class ThermacellClient:
             ThermacellDevice instance if found, None otherwise.
 
         Raises:
+            CredentialsRejectedError: If refreshing a cached device hit a
+                credential rejection.
+            AuthenticationError: If authentication fails while fetching a
+                device that isn't cached.
             ThermacellConnectionError: If connection fails.
 
         Example:

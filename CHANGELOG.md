@@ -7,6 +7,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-23
+
+First stable release of the 0.4 line. It tells rejected credentials apart from a
+login that could not complete, and fixes several shutdown and cancellation bugs.
+It consolidates 0.4.0b1-0.4.0b4, whose entries below have the details.
+
+### Upgrading from 0.3.1
+- `except AuthenticationError` still catches every classified login failure.
+  Catch `CredentialsRejectedError` to ask for new credentials and
+  `TransientAuthenticationError` to retry later. A plain `AuthenticationError`
+  is unclassified, not proof that the credentials are wrong.
+- `ThermacellDevice.refresh()`, `ThermacellClient.refresh_all()` and
+  `ThermacellClient.get_device()` (when it refreshes a cached device) now raise
+  `CredentialsRejectedError` when the credentials are rejected. In 0.3.1,
+  `refresh()` returned `False` and the other two hid the failure. Other failures
+  behave as before.
+- Auto-refresh stops on a credential rejection. Check
+  `ThermacellDevice.auto_refresh_error`, then call `start_auto_refresh()` once
+  the credentials are fixed.
+- A caller waiting on a login when the handler is closed gets
+  `ThermacellConnectionError`.
+
+### Fixed since 0.4.0b4
+- Cancelling a caller that waits on a login which then fails no longer reports
+  "exception in shielded future" to the event loop's exception handler.
+- A login 429 with a `Retry-After` too long for Python to convert raised a bare
+  `ValueError`; it now raises `TransientAuthenticationError` with no
+  `retry_after`.
+
+### Dependencies
+- Lock refresh only (including cryptography 51.0.1). Declared requirements are
+  unchanged from 0.3.1.
+
+### Validation
+- Nothing in 0.4.0 was tested against a real hub or the live Thermacell cloud.
+  Login classification, polling and shutdown were tested with simulated servers.
+  Error code 101009 comes from the API documentation. HTTP 401 is treated as a
+  rejection as in earlier releases; the API documentation doesn't list it for
+  login.
+- Unchanged from 0.3.1: LAN control is experimental and tested only against
+  simulators, and offline startup is unsupported (#76).
+
+### Known Limitations
+- A command in flight when the client exits is not resolved: its caller waits
+  for the 10-second command timeout. 0.3.1 did the same.
+- Restarting auto-refresh while the client exits can leave a poller running if
+  you injected your own session. 0.3.1 did the same.
+- Login attempts are shared only while they overlap, so requests that get a 401
+  at different times can cause more than one login.
+
 ## [0.4.0b4] - 2026-12-21
 
 Pre-release. Client exit follow-ups to 0.4.0b3 (#92, #94). No local-control or

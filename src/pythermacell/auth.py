@@ -51,7 +51,11 @@ def _retry_after_seconds(value: str | None) -> int | None:
     stripped = value.strip()
     if not stripped.isascii() or not stripped.isdigit():
         return None
-    return int(stripped)
+    try:
+        return int(stripped)
+    except ValueError:
+        # Python refuses to convert absurdly long digit strings.
+        return None
 
 
 def _is_invalid_credentials_body(body: object) -> bool:
@@ -337,17 +341,17 @@ class AuthenticationHandler:
             flight = asyncio.get_running_loop().create_task(self._authenticate_with_retries())
             self._auth_flight = flight
             flight.add_done_callback(self._finish_auth_flight)
-        try:
-            return await asyncio.shield(flight)
-        except asyncio.CancelledError:
-            current = asyncio.current_task()
-            if flight.cancelled() and (current is None or current.cancelling() == 0):
-                # The shared attempt was cancelled by __aexit__, not this caller:
-                # report it as a failed login rather than leaking a cancellation
-                # into a task that was never cancelled.
-                msg = "Login was cancelled because the authentication handler was closed"
-                raise ThermacellConnectionError(msg) from None
-            raise
+        # asyncio.wait() leaves the flight running if this caller is cancelled.
+        # Unlike asyncio.shield(), it doesn't report the flight's later failure
+        # to the event loop's exception handler.
+        await asyncio.wait({flight})
+        if flight.cancelled():
+            # The shared attempt was cancelled by __aexit__, not this caller:
+            # report it as a failed login rather than leaking a cancellation
+            # into a task that was never cancelled.
+            msg = "Login was cancelled because the authentication handler was closed"
+            raise ThermacellConnectionError(msg)
+        return flight.result()
 
     def _finish_auth_flight(self, flight: asyncio.Task[bool]) -> None:
         """Forget a finished shared login and mark its outcome as retrieved."""

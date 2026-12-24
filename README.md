@@ -167,6 +167,10 @@ the property of their respective owners.
 [omnigent-shield]: https://raw.githubusercontent.com/joyfulhouse/.github/main/assets/badges/built-with-omnigent.svg
 [omnigent]: https://github.com/omnigent-ai/omnigent
 
+## Login Failures
+
+Since 0.4.0, a failed login says whether the credentials were rejected, when that is known. `CredentialsRejectedError` means the username or password was rejected; `TransientAuthenticationError` means the login could not complete (HTTP 429, HTTP 5xx or a malformed response), so retry later. Both are subclasses of `AuthenticationError`. See [Login Failure Classification](docs/architecture/AUTHENTICATION.md#login-failure-classification).
+
 ## Native Services and LAN Control
 
-Version 0.3.1 adds capability-driven timers, schedules, reboot, timezone, cloud OTA, and encrypted RainMaker local transport. See [verified contracts and examples](docs/api/NATIVE_SERVICES.md). Native timers, power confirmation, and cloud services are validated on live hubs (firmware 5.4.7). **LAN control is experimental:** it is validated only against HTTP/protocol simulators because no tested firmware advertises local control; offline startup is unsupported ([#76](https://github.com/joyfulhouse/pythermacell/issues/76)).
+Version 0.3.1 added capability-driven timers, schedules, reboot, timezone, cloud OTA, and encrypted RainMaker local transport. See [verified contracts and examples](docs/api/NATIVE_SERVICES.md). Native timers, power confirmation, and cloud services are validated on live hubs (firmware 5.4.7). **LAN control is experimental:** it is validated only against HTTP/protocol simulators because no tested firmware advertises local control; offline startup is unsupported ([#76](https://github.com/joyfulhouse/pythermacell/issues/76)).
