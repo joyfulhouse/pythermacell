@@ -195,7 +195,8 @@ class ThermacellAPI:
         This is the core method for all HTTP communication. It handles:
         - Authentication headers
         - Rate limiting (429 responses)
-        - Automatic reauthentication on 401/403
+        - Automatic reauthentication on 401/403 (skipped if another request
+          has logged in since this one was sent)
         - Response parsing
 
         Args:
@@ -227,7 +228,8 @@ class ThermacellAPI:
         await self._auth_handler.ensure_authenticated()
 
         url = f"{self._base_url}/v1{endpoint}"
-        headers = {"Authorization": self._auth_handler.access_token or ""}
+        access_token = self._auth_handler.access_token
+        headers = {"Authorization": access_token or ""}
         timeout = ClientTimeout(total=DEFAULT_TIMEOUT)
 
         try:
@@ -271,8 +273,14 @@ class ThermacellAPI:
 
                 # Handle authentication errors
                 if retry_auth and self._auth_handler.should_retry_on_status(response.status):
-                    _LOGGER.debug("Received status %d, attempting reauthentication", response.status)
-                    await self._auth_handler.handle_auth_retry(response.status)
+                    current_token = self._auth_handler.access_token
+                    if current_token is not None and current_token != access_token:
+                        # Another request logged in while this one was running,
+                        # so its token is enough; don't send the password again.
+                        _LOGGER.debug("Received status %d for a replaced token, retrying", response.status)
+                    else:
+                        _LOGGER.debug("Received status %d, attempting reauthentication", response.status)
+                        await self._auth_handler.handle_auth_retry(response.status)
 
                     # Retry request with new token
                     return await self.request(

@@ -25,11 +25,14 @@ from pythermacell import (
     ThermacellDevice,
     TransientAuthenticationError,
 )
+from pythermacell.api import ThermacellAPI
 from pythermacell.auth import AuthenticationHandler
 from pythermacell.models import DeviceInfo, DeviceParams, DeviceState, DeviceStatus
 
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from aiohttp.test_utils import TestClient
 
 
@@ -429,3 +432,81 @@ async def test_api_exit_closes_owned_session_when_handler_exit_is_cancelled() ->
     with pytest.raises(asyncio.CancelledError):
         await api.__aexit__(None, None, None)
     assert session.closed
+
+
+# ---------------------------------------------------------------------------
+# (#100) a late 401 for a token that was already replaced doesn't log in again
+# ---------------------------------------------------------------------------
+
+
+async def _api_with_late_401(
+    aiohttp_client: Any, late_answer: Callable[[web.Request], Awaitable[web.Response]]
+) -> tuple[ThermacellAPI, list[int]]:
+    """Return an API client holding an expired token, and the list of logins it sends.
+
+    GET /user/nodes answers at once; GET /user/node_group is `late_answer`.
+    """
+    logins: list[int] = []
+
+    async def login(_request: web.Request) -> web.Response:
+        logins.append(len(logins) + 1)
+        return web.json_response({**GOOD_LOGIN, "accesstoken": f"new-{logins[-1]}"})
+
+    async def nodes(request: web.Request) -> web.Response:
+        return web.json_response({}, status=401 if request.headers["Authorization"] == "expired" else 200)
+
+    app = web.Application()
+    app.router.add_post("/v1/login2", login)
+    app.router.add_get("/v1/user/nodes", nodes)
+    app.router.add_get("/v1/user/node_group", late_answer)
+    client = await aiohttp_client(app)
+    handler = _handler(client)
+    handler.access_token, handler.user_id = "expired", "user-1"
+    handler.last_authenticated_at = datetime.now(UTC)
+    return ThermacellAPI(auth_handler=handler, session=client.session, base_url=handler.base_url), logins
+
+
+@pytest.mark.parametrize("status", [401, 403])
+async def test_late_401_retries_with_the_token_another_request_got(aiohttp_client: Any, status: int) -> None:
+    arrived, release = asyncio.Event(), asyncio.Event()
+    tokens: list[str] = []
+
+    async def late(request: web.Request) -> web.Response:
+        tokens.append(request.headers["Authorization"])
+        if tokens[-1] != "expired":
+            return web.json_response({"groups": []})
+        arrived.set()
+        await release.wait()
+        return web.json_response({}, status=status)
+
+    api, logins = await _api_with_late_401(aiohttp_client, late)
+    late_request = asyncio.ensure_future(api.get_groups())
+    async with asyncio.timeout(5):
+        await arrived.wait()
+        assert (await api.get_nodes())[0] == 200  # gets a 401 and logs in
+        release.set()
+        assert await late_request == (200, {"groups": []})
+    assert tokens == ["expired", "new-1"]
+    assert logins == [1]
+
+
+async def test_late_401_is_retried_only_once(aiohttp_client: Any) -> None:
+    """If the replacement token is refused too, the status is returned as before."""
+    arrived, release = asyncio.Event(), asyncio.Event()
+    tokens: list[str] = []
+
+    async def late(request: web.Request) -> web.Response:
+        tokens.append(request.headers["Authorization"])
+        arrived.set()
+        await release.wait()
+        return web.json_response({}, status=401)
+
+    api, logins = await _api_with_late_401(aiohttp_client, late)
+    late_request = asyncio.ensure_future(api.get_groups())
+    async with asyncio.timeout(5):
+        await arrived.wait()
+        await api.get_nodes()
+        release.set()
+        assert (await late_request)[0] == 401
+    assert tokens == ["expired", "new-1"]
+    assert logins == [1]
