@@ -153,7 +153,8 @@ jobs:
 
       - name: Install and import the wheel
         run: |
-          diff -r dist downloaded
+          # uv build adds a .gitignore, which the upload skips as a hidden file.
+          diff -r --exclude=.gitignore dist downloaded
           cd "$RUNNER_TEMP"
           uv run --no-project --isolated --python 3.13 --with "$GITHUB_WORKSPACE"/downloaded/*.whl \
             python -c "import pythermacell; print(pythermacell.__version__, pythermacell.__file__)"
