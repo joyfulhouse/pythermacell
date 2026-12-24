@@ -76,8 +76,14 @@ Runs integration tests against real Thermacell API:
 
 **Jobs**:
 
-#### Lint, Test, Integration Test
-Same as CI pipeline - ensures release quality
+#### Build Package
+- Checks that `pyproject.toml`, `src/pythermacell/__init__.py` and `uv.lock`
+  state the same version (`.github/scripts/check_release.py`)
+- Refuses to publish to PyPI unless the workflow runs on the tag `v<version>`,
+  also when it is started by hand
+- Builds and checks the package, then runs the unit tests before anything is uploaded
+
+CI runs the same version check and build on every PR.
 
 #### Publish to TestPyPI
 - Builds Python package
@@ -92,12 +98,10 @@ Same as CI pipeline - ensures release quality
 - Builds Python package
 - Publishes to https://pypi.org/
 - Uses OIDC for authentication
-- Requires manual approval
 
 **Requirements**:
-- TestPyPI publish successful
-- Environment: `pypi`
-- Manual approval required
+- Build Package successful (the TestPyPI upload runs at the same time and isn't a gate)
+- Environment: `pypi` (it has no protection rules, so nobody is asked to approve)
 
 ## Environments
 
@@ -203,14 +207,14 @@ Or manually via GitHub UI:
 
 ```bash
 # Update version
-# Edit pyproject.toml and src/pythermacell/__init__.py
+# Edit pyproject.toml and src/pythermacell/__init__.py, then run `uv lock`
 __version__ = "0.2.0"
 
 # Update CHANGELOG
-# Edit docs/CHANGELOG.md
+# Edit CHANGELOG.md
 
 # Commit changes
-git add pyproject.toml src/pythermacell/__init__.py docs/CHANGELOG.md
+git add pyproject.toml src/pythermacell/__init__.py uv.lock CHANGELOG.md
 git commit -m "chore: Bump version to 0.2.0"
 git push origin main
 ```
@@ -230,22 +234,12 @@ git push origin main
 
 The publish workflow will automatically:
 
-1. **Lint & Test**
-   - Run all quality checks
-   - Run unit tests on Python 3.13 and 3.14
+1. **Build Package**
+   - Check that the tag matches the package version
+   - Build the package and run the unit tests
 
-2. **Integration Tests**
-   - Wait for manual approval
-   - Run integration tests against real API
-
-3. **TestPyPI**
-   - Build package
+2. **TestPyPI and PyPI** (at the same time)
    - Publish to https://test.pypi.org/project/pythermacell/
-   - Verify installation works
-
-4. **PyPI**
-   - Wait for manual approval
-   - Build package
    - Publish to https://pypi.org/project/pythermacell/
 
 ### 4. Verify Release
@@ -254,7 +248,7 @@ The publish workflow will automatically:
 # Test installation from TestPyPI
 pip install --index-url https://test.pypi.org/simple/ pythermacell==0.2.0
 
-# Test installation from PyPI (after approval)
+# Test installation from PyPI
 pip install pythermacell==0.2.0
 ```
 

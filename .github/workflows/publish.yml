@@ -18,9 +18,10 @@ concurrency:
   group: publish
   cancel-in-progress: false
 
+# The publish jobs ask for id-token themselves; the job that runs the project's
+# code doesn't get it.
 permissions:
   contents: read
-  id-token: write  # Required for OIDC PyPI publishing
 
 jobs:
   build:
@@ -39,6 +40,18 @@ jobs:
       - name: Set up Python
         run: uv python install 3.13
 
+      # PyPI only accepts the tag that matches the package version, also when
+      # this workflow is started by hand. TestPyPI may be tried from any ref.
+      - name: Check tag and versions
+        env:
+          TESTPYPI_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.environment == 'testpypi' }}
+        run: |
+          if [[ "$TESTPYPI_ONLY" == "true" ]]; then
+            uv run --no-project --python 3.13 .github/scripts/check_release.py
+          else
+            uv run --no-project --python 3.13 .github/scripts/check_release.py "$GITHUB_REF"
+          fi
+
       - name: Install dependencies
         run: uv sync --all-extras
 
@@ -47,6 +60,10 @@ jobs:
 
       - name: Check package
         run: uv run twine check dist/*
+
+      # After the build, so nothing the tests write can end up in the package.
+      - name: Run unit tests
+        run: uv run pytest tests/ -m "not integration and not manual"
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v7
