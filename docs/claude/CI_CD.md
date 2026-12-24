@@ -1,6 +1,6 @@
 # CI/CD Pipeline Documentation
 
-**Last Updated**: 2025-11-19
+**Last Updated**: 2026-12-24
 
 This document describes the Continuous Integration and Continuous Deployment (CI/CD) pipeline for the pythermacell project.
 
@@ -25,7 +25,7 @@ The pythermacell project uses GitHub Actions for CI/CD with two separate workflo
 - **Fast feedback**: Linting and unit tests run on every commit
 - **Safe merges**: Lint, unit tests and the package build are required before merging to main
 - **Controlled releases**: Publishing requires manual GitHub release creation
-- **Quality gates**: All checks must pass before deployment
+- **Quality gates**: The version check, the package build and the unit tests must pass before anything is uploaded
 
 ## Workflows
 
@@ -51,6 +51,12 @@ Runs unit tests:
 - Tests on Python 3.13 with protobuf 5, 6 and 7
 - Coverage reporting to Codecov
 - Minimum 90% coverage target
+
+**Requirements**: Python 3.13
+
+#### Build Package Job
+- Checks that every file states the same version (`.github/scripts/check_release.py`)
+- Builds the package, then installs and imports the wheel
 
 **Requirements**: Python 3.13
 
@@ -81,17 +87,20 @@ Runs integration tests against the real Thermacell API and changes real hubs:
 
 CI runs the same version check and build on every PR.
 
+Lint and type checks don't run here, and nothing checks that CI passed on the
+tagged commit, so release only commits that are green on `main`.
+
 #### Publish to TestPyPI
-- Builds Python package
+- Downloads the package from Build Package
 - Publishes to https://test.pypi.org/
 - Uses OIDC for authentication (no API tokens needed)
 
 **Requirements**:
-- All tests pass
+- Build Package successful
 - Environment: `testpypi`
 
 #### Publish to PyPI
-- Builds Python package
+- Downloads the package from Build Package
 - Publishes to https://pypi.org/
 - Uses OIDC for authentication
 
@@ -110,9 +119,8 @@ by hand with `run_integration_tests` enabled.
 - `THERMACELL_USERNAME` - Thermacell account email
 - `THERMACELL_PASSWORD` - Thermacell account password
 - `THERMACELL_API_BASE_URL` - API base URL (https://api.iot.thermacell.com)
-- `THERMACELL_TEST_NODE_ID` - Optional specific device ID
 
-**Purpose**: Keeps the account secrets out of every other job. These tests change real hubs.
+**Purpose**: Account access for the integration tests, which change real hubs.
 
 ### testpypi
 
@@ -120,7 +128,9 @@ by hand with `run_integration_tests` enabled.
 
 **Secrets**: None (uses OIDC)
 
-**Purpose**: Automatic test publishing to verify package builds correctly before PyPI release.
+**Purpose**: Test uploads. A release uploads here and to PyPI at the same time, so
+this doesn't check the package before it reaches PyPI. To try an upload first, start
+`publish.yml` by hand with `testpypi`.
 
 **OIDC Configuration**:
 1. Go to https://test.pypi.org/manage/account/publishing/
@@ -179,8 +189,9 @@ __version__ = "0.2.0"
 # Commit changes
 git add pyproject.toml src/pythermacell/__init__.py uv.lock CHANGELOG.md
 git commit -m "chore: Bump version to 0.2.0"
-git push origin main
 ```
+
+Open a pull request and merge it when CI is green. Direct pushes to `main` are refused.
 
 ### 2. Create GitHub Release
 
@@ -217,9 +228,8 @@ pip install pythermacell==0.2.0
 
 ## Secrets Management
 
-### Repository Secrets
-
-Stored at: https://github.com/joyfulhouse/pythermacell/settings/secrets/actions
+The integration tests read their secrets from the `integration-tests` environment:
+https://github.com/joyfulhouse/pythermacell/settings/environments
 
 #### Current Secrets
 
@@ -228,7 +238,6 @@ Stored at: https://github.com/joyfulhouse/pythermacell/settings/secrets/actions
 | `THERMACELL_USERNAME` | integration-tests | Thermacell account email | GitHub CLI |
 | `THERMACELL_PASSWORD` | integration-tests | Thermacell account password | GitHub CLI |
 | `THERMACELL_API_BASE_URL` | integration-tests | API base URL | GitHub CLI |
-| `THERMACELL_TEST_NODE_ID` | integration-tests | Optional device ID | GitHub CLI |
 
 #### Adding/Updating Secrets
 
@@ -238,18 +247,21 @@ Using GitHub CLI:
 # Set secret
 gh secret set THERMACELL_USERNAME \
   --body "your@email.com" \
+  --env integration-tests \
   --repo joyfulhouse/pythermacell
 
 # List secrets
-gh secret list --repo joyfulhouse/pythermacell
+gh secret list --env integration-tests --repo joyfulhouse/pythermacell
 
 # Delete secret
-gh secret delete THERMACELL_USERNAME --repo joyfulhouse/pythermacell
+gh secret delete THERMACELL_USERNAME --env integration-tests --repo joyfulhouse/pythermacell
 ```
 
+Without `--env`, these commands use repository secrets, which every workflow job can read.
+
 Using GitHub UI:
-1. Go to Settings → Secrets and variables → Actions
-2. Click "New repository secret"
+1. Go to Settings → Environments → `integration-tests`
+2. Click "Add environment secret"
 3. Name: `THERMACELL_USERNAME`
 4. Value: `your@email.com`
 5. Click "Add secret"
