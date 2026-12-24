@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from pythermacell.exceptions import ThermacellConnectionError
 from pythermacell.queue import CommandQueue, QueuedCommand
 
 
@@ -538,6 +539,121 @@ class TestCommandQueueIntegration:
         assert executed["color"] == 1
 
         await queue.shutdown()
+
+
+async def _start_blocked_command(queue: CommandQueue) -> asyncio.Task[bool]:
+    """Start a command whose API call never returns, and wait until it is in flight."""
+    started = asyncio.Event()
+
+    async def execute() -> bool:
+        started.set()
+        await asyncio.Event().wait()
+        return True
+
+    caller = asyncio.create_task(queue.enqueue("power", {"on": True}, execute))
+    async with asyncio.timeout(5):
+        await started.wait()
+    return caller
+
+
+async def test_shutdown_resolves_in_flight_command_as_unknown() -> None:
+    """The caller learns at once that the outcome is unknown, not after the command timeout."""
+    queue = CommandQueue(min_interval=0.0, command_timeout=60)
+    caller = await _start_blocked_command(queue)
+    await queue.shutdown()
+    with pytest.raises(ThermacellConnectionError, match="may have received it"):
+        async with asyncio.timeout(5):
+            await caller
+
+
+async def test_shutdown_resolves_coalesced_callers_of_the_in_flight_command() -> None:
+    queue = CommandQueue(min_interval=0.0, command_timeout=60)
+    started = asyncio.Event()
+
+    async def execute() -> bool:
+        started.set()
+        await asyncio.Event().wait()
+        return True
+
+    # Both are queued before the processor runs, so the second replaces the first.
+    callers = [asyncio.create_task(queue.enqueue("power", {"n": n}, execute)) for n in range(2)]
+    async with asyncio.timeout(5):
+        await started.wait()
+        await queue.shutdown()
+        results = await asyncio.gather(*callers, return_exceptions=True)
+    assert [type(result) for result in results] == [ThermacellConnectionError] * 2
+
+
+async def test_cancelled_flush_resolves_every_command() -> None:
+    from datetime import UTC, datetime
+
+    queue = CommandQueue(min_interval=60, command_timeout=60)
+    queue._last_execute_time = datetime.now(UTC)  # keeps the processor waiting, so flush() sends
+    started = asyncio.Event()
+
+    async def blocked() -> bool:
+        started.set()
+        await asyncio.Event().wait()
+        return True
+
+    never_sent = AsyncMock(return_value=True)
+    first = asyncio.create_task(queue.enqueue("power", {}, blocked))
+    second = asyncio.create_task(queue.enqueue("led_brightness", {}, never_sent))
+    async with asyncio.timeout(5):
+        while queue.pending_count < 2:  # noqa: ASYNC110 - polls state owned by the queue
+            await asyncio.sleep(0)
+        flush = asyncio.create_task(queue.flush())
+        await started.wait()
+        flush.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await flush
+        with pytest.raises(ThermacellConnectionError):
+            await first
+        assert await second is False
+    never_sent.assert_not_awaited()
+    await queue.shutdown()
+
+
+async def test_command_during_shutdown_is_refused() -> None:
+    """A command that arrives while the processor is being stopped is not sent and doesn't hang."""
+    queue = CommandQueue(min_interval=0.0, command_timeout=60)
+    release = asyncio.Event()
+    started = asyncio.Event()
+
+    async def slow_to_stop() -> bool:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await release.wait()
+        return True
+
+    caller = asyncio.create_task(queue.enqueue("power", {}, slow_to_stop))
+    late = AsyncMock(return_value=True)
+    async with asyncio.timeout(5):
+        await started.wait()
+        stopping = asyncio.create_task(queue.shutdown())
+        while not queue._shutdown or queue.pending_count:  # noqa: ASYNC110 - polls state owned by the queue
+            await asyncio.sleep(0)
+        assert await queue.enqueue("led_brightness", {}, late) is False
+        release.set()
+        await stopping
+        with pytest.raises(ThermacellConnectionError):
+            await caller
+    late.assert_not_awaited()
+
+
+async def test_command_after_shutdown_leaves_no_processor_running() -> None:
+    queue = CommandQueue(min_interval=0.0, command_timeout=5)
+    await queue.shutdown()
+    for _ in range(2):
+        assert await queue.enqueue("power", {}, AsyncMock(return_value=True)) is True
+        processor = queue._processor_task
+        assert processor is not None
+        async with asyncio.timeout(5):
+            await asyncio.wait({processor})
+        assert not processor.cancelled()
+        assert processor.exception() is None
 
 
 async def test_cancelled_pending_command_is_not_sent() -> None:
