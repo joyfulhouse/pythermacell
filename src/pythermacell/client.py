@@ -225,6 +225,10 @@ class ThermacellClient:
                     errors.append(exc)
                 api_exited = True
             finally:
+                # A poller started for a device after its shutdown above must not
+                # outlive this client. No await here, so none can slip in.
+                for device in self._devices.values():
+                    device._request_stop_auto_refresh()
                 # Precedence: an escaping BaseException, a cancellation, the
                 # exception that ended the async-with body (propagated by
                 # returning normally), then the first shutdown error. Everything
