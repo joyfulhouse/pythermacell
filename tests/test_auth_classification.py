@@ -197,6 +197,25 @@ class TestTransientFailures:
         assert info.value.status == 429
         assert info.value.retry_after is None
 
+    @pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+    async def test_redirect_is_transient_and_not_followed(self, aiohttp_client: Any, status: int) -> None:
+        other_logins: list[object] = []
+
+        async def other_login(request: web.Request) -> web.Response:
+            other_logins.append(await request.read())
+            return web.json_response(GOOD_LOGIN)
+
+        other_app = web.Application()
+        other_app.router.add_route("*", "/login", other_login)
+        other = await aiohttp_client(other_app)
+        target = str(other.make_url("/login"))
+        client = await _start(aiohttp_client, _fixed(status, "", Location=target))
+        with pytest.raises(TransientAuthenticationError) as info:
+            await _handler(client).authenticate()
+        assert info.value.status == status
+        assert target not in str(info.value)
+        assert other_logins == []
+
     async def test_429_without_retry_after(self, aiohttp_client: Any) -> None:
         client = await _start(aiohttp_client, _fixed(429, "{}"))
         with pytest.raises(TransientAuthenticationError) as info:

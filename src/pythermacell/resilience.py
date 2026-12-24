@@ -177,7 +177,19 @@ class CircuitBreaker:
         return self._state != CircuitState.OPEN
 
     def record_success(self) -> None:
-        """Record a successful operation."""
+        """Record a successful operation.
+
+        A success while OPEN comes from an operation that was already running
+        when the circuit opened, such as a login that succeeds on a later
+        retry. The service has recovered, so the circuit goes to HALF_OPEN
+        without waiting for the recovery timeout, and the success counts
+        towards closing it.
+        """
+        if self._state == CircuitState.OPEN:
+            _LOGGER.info("Circuit breaker entering HALF_OPEN state after a success while OPEN")
+            self._state = CircuitState.HALF_OPEN
+            self._success_count = 0
+
         if self._state == CircuitState.HALF_OPEN:
             self._success_count += 1
             _LOGGER.debug(

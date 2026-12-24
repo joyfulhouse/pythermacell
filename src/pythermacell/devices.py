@@ -150,6 +150,7 @@ class ThermacellDevice:
         self._auto_refresh_task: asyncio.Task[None] | None = None
         self._auto_refresh_error: CredentialsRejectedError | None = None
         self._auto_refresh_interval: int = 60  # Default 60 seconds
+        self._shutdown_requests = 0  # lets start_auto_refresh() notice a shutdown while it waits
 
         # Command queue for rate limiting and coalescing
         self._enable_queue = enable_queue
@@ -787,11 +788,18 @@ class ThermacellDevice:
             # Listeners will be notified on each refresh
             ```
         """
+        # A shutdown requested while this call waits below wins over it.
+        shutdown_requests = self._shutdown_requests
+
         # Stop existing task if running. Loop because a concurrent call may
         # have started a new poller while this one waited; there is no await
         # between the final check and creating the task, so one poller remains.
         while self._auto_refresh_task is not None:
             await self.stop_auto_refresh()
+
+        if self._shutdown_requests != shutdown_requests:
+            _LOGGER.debug("Not starting auto-refresh for device %s: it was shut down", self.node_id)
+            return
 
         self._auto_refresh_interval = interval
         self._auto_refresh_error = None
@@ -809,7 +817,12 @@ class ThermacellDevice:
         return self._auto_refresh_error
 
     def _request_stop_auto_refresh(self) -> None:
-        """Cancel the auto-refresh task without waiting for it to finish."""
+        """Cancel auto-refresh for a shutdown without waiting for it to finish.
+
+        A `start_auto_refresh()` call still waiting for the old poller to stop
+        will not start a new one.
+        """
+        self._shutdown_requests += 1
         if self._auto_refresh_task is not None:
             self._auto_refresh_task.cancel()
 
@@ -841,6 +854,7 @@ class ThermacellDevice:
         Should be called when the device is no longer needed. The command
         queue is shut down even if stopping auto-refresh is cancelled.
         """
+        self._request_stop_auto_refresh()
         try:
             await self.stop_auto_refresh()
         finally:
