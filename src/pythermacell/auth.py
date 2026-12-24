@@ -545,8 +545,8 @@ class AuthenticationHandler:
             raise TransientAuthenticationError(msg, status=status, retry_after=_retry_after_seconds(retry_after_header))
 
         if HTTPStatus.MULTIPLE_CHOICES <= status < HTTPStatus.BAD_REQUEST:
-            # The login service never saw the credentials, so this says nothing
-            # about them. The target is untrusted and isn't logged.
+            # Nothing has accepted or rejected the credentials, so this says
+            # nothing about them. The target is untrusted and isn't logged.
             msg = f"Login was redirected (status {status}); redirects are not followed"
             raise TransientAuthenticationError(msg, status=status)
 

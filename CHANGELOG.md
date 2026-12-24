@@ -21,8 +21,8 @@ requirements are unchanged from 0.4.0.
 - A queued power or LED command that is being sent when its device or the client
   shuts down ends at once with `ThermacellConnectionError`, because the device
   may have received it. Before, its caller waited for the 10-second command
-  timeout and got a `TimeoutError`. A queued command that arrives during the
-  shutdown returns `False` and isn't sent.
+  timeout and got a `TimeoutError`. A command that arrives while the device's
+  command queue is stopping returns `False` and isn't sent.
 - Cancelling `flush_commands()` no longer leaves callers waiting: the command
   being sent raises `ThermacellConnectionError`, and the ones not sent yet return
   `False`.
@@ -42,8 +42,8 @@ requirements are unchanged from 0.4.0.
   offline startup is unsupported (#76).
 
 ### Known Limitations
-- After a rejected login there is no new token, so a 401 that arrives later sends
-  the password once more.
+- After a login that failed there is no new token, so each 401 that arrives later
+  can send the password once more.
 - `start_auto_refresh()` called while `ThermacellDevice.shutdown()` is still
   running can start a poller that survives that shutdown. Exiting the client
   stops it.
