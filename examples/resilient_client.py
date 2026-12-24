@@ -121,7 +121,7 @@ async def main() -> None:
         if isinstance(e, CredentialsRejectedError):
             print("   Check your username and password")
         else:
-            print("   The credentials were not rejected; try again later")
+            print("   The login failed for another reason; the credentials may still be valid")
 
     except ThermacellTimeoutError as e:
         print(f"\n❌ Request timed out: {e}")

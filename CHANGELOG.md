@@ -10,8 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.4.0] - 2026-12-23
 
 First stable release of the 0.4 line. It tells rejected credentials apart from a
-login that could not complete, and makes shutdown and cancellation reliable. It
-consolidates 0.4.0b1-0.4.0b4, whose entries below have the details.
+login that could not complete, and fixes several shutdown and cancellation bugs.
+It consolidates 0.4.0b1-0.4.0b4, whose entries below have the details.
 
 ### Upgrading from 0.3.1
 - `except AuthenticationError` still catches every classified login failure.
@@ -52,6 +52,8 @@ consolidates 0.4.0b1-0.4.0b4, whose entries below have the details.
 ### Known Limitations
 - A command in flight when the client exits is not resolved: its caller waits
   for the 10-second command timeout. 0.3.1 did the same.
+- Restarting auto-refresh while the client exits can leave a poller running if
+  you injected your own session. 0.3.1 did the same.
 - Login attempts are shared only while they overlap, so requests that get a 401
   at different times can cause more than one login.
 
