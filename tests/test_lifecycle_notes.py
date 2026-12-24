@@ -480,3 +480,75 @@ async def test_collected_errors_are_logged_when_api_exit_raises_a_base_exception
         await client.__aexit__(None, None, None)
     client._api.__aexit__.assert_awaited_once()
     assert any(r.exc_info and isinstance(r.exc_info[1], RuntimeError) for r in caplog.records)
+
+
+# ---------------------------------------------------------------------------
+# (#100) no poller survives the client's exit
+# ---------------------------------------------------------------------------
+
+
+async def _slow_to_stop(started: asyncio.Event, release: asyncio.Event) -> None:
+    """Stand in for a poller that needs time to stop after being cancelled."""
+    started.set()
+    try:
+        await asyncio.Event().wait()
+    finally:
+        await release.wait()
+
+
+def _client_with(*devices: ThermacellDevice) -> ThermacellClient:
+    client = ThermacellClient("user@example.com", "pw")
+    client._api = AsyncMock()
+    client._devices = {f"hub-{index}": device for index, device in enumerate(devices)}
+    return client
+
+
+def _poller_is_running(device: ThermacellDevice) -> bool:
+    task = device._auto_refresh_task
+    return task is not None and not task.done()
+
+
+@pytest.mark.parametrize("exit_client", [True, False], ids=["client exit", "device shutdown"])
+async def test_restart_in_progress_does_not_outlive_shutdown(*, exit_client: bool) -> None:
+    device = ThermacellDevice(api=_api(), state=_state())
+    started, release = asyncio.Event(), asyncio.Event()
+    device._auto_refresh_task = asyncio.create_task(_slow_to_stop(started, release))
+    async with asyncio.timeout(5):
+        await started.wait()
+        restart = asyncio.create_task(device.start_auto_refresh(interval=3600))
+        await asyncio.sleep(0)  # restart is now waiting for the old poller to stop
+        stop = _client_with(device).__aexit__(None, None, None) if exit_client else device.shutdown()
+        stopping = asyncio.create_task(stop)
+        await asyncio.sleep(0)
+        release.set()
+        await asyncio.gather(restart, stopping)
+        await asyncio.sleep(0)
+    assert not _poller_is_running(device)
+
+
+async def test_poller_started_after_its_device_shut_down_does_not_outlive_client_exit() -> None:
+    first, second = (ThermacellDevice(api=_api(), state=_state()) for _ in range(2))
+    started, release = asyncio.Event(), asyncio.Event()
+    second._auto_refresh_task = asyncio.create_task(_slow_to_stop(started, release))
+    async with asyncio.timeout(5):
+        await started.wait()
+        exiting = asyncio.create_task(_client_with(first, second).__aexit__(None, None, None))
+        for _ in range(5):  # first is shut down; the exit now waits for second
+            await asyncio.sleep(0)
+        assert not exiting.done()
+        await first.start_auto_refresh(interval=3600)
+        release.set()
+        await exiting
+        await asyncio.sleep(0)
+    assert not _poller_is_running(first)
+    assert not _poller_is_running(second)
+
+
+async def test_auto_refresh_can_be_started_again_after_device_shutdown() -> None:
+    device = ThermacellDevice(api=_api(), state=_state())
+    await device.start_auto_refresh(interval=3600)
+    await device.shutdown()
+    await device.start_auto_refresh(interval=3600)
+    assert _poller_is_running(device)
+    await device.shutdown()
+    assert not _poller_is_running(device)
