@@ -30,8 +30,8 @@ class AuthenticationError(ThermacellError):
 
     - `CredentialsRejectedError`: the API explicitly rejected the credentials.
     - `TransientAuthenticationError`: the login could not complete (rate
-      limiting, a server error, or a malformed response). The credentials may
-      still be valid.
+      limiting, a server error, a redirect, or a malformed response). The
+      credentials may still be valid.
 
     A plain `AuthenticationError` is a failure that is neither documented as a
     rejection nor known to be transient (for example an undocumented 4xx).

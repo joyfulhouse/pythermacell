@@ -23,7 +23,7 @@ The pythermacell project uses GitHub Actions for CI/CD with two separate workflo
 ### Pipeline Philosophy
 
 - **Fast feedback**: Linting and unit tests run on every commit
-- **Safe merges**: Integration tests required before merging to main
+- **Safe merges**: Lint, unit tests and the package build are required before merging to main
 - **Controlled releases**: Publishing requires manual GitHub release creation
 - **Quality gates**: All checks must pass before deployment
 
@@ -48,25 +48,21 @@ Runs code quality checks:
 
 #### Test Job
 Runs unit tests:
-- Tests on Python 3.13 and 3.14
+- Tests on Python 3.13 with protobuf 5, 6 and 7
 - Coverage reporting to Codecov
 - Minimum 90% coverage target
 
-**Requirements**:
-- Python 3.13, 3.14
-- >90% test coverage
+**Requirements**: Python 3.13
 
 #### Integration Test Job
-Runs integration tests against real Thermacell API:
-- Requires manual approval (environment protection)
+Runs integration tests against the real Thermacell API and changes real hubs:
+- Runs only when somebody starts the workflow by hand with `run_integration_tests` enabled
 - Uses GitHub Secrets for credentials
-- Only runs on PRs to main and main branch pushes
 
 **Requirements**:
 - Python 3.13
 - GitHub Secrets configured
 - Environment: `integration-tests`
-- Manual approval required
 
 ### 2. Publish Pipeline (`.github/workflows/publish.yml`)
 
@@ -107,10 +103,8 @@ CI runs the same version check and build on every PR.
 
 ### integration-tests
 
-**Protection Rules**:
-- ✅ Required reviewers: 1
-- ✅ Wait timer: None
-- ✅ Deployment branches: All branches
+**Protection Rules**: None. The job runs only when somebody starts the CI workflow
+by hand with `run_integration_tests` enabled.
 
 **Secrets**:
 - `THERMACELL_USERNAME` - Thermacell account email
@@ -118,14 +112,11 @@ CI runs the same version check and build on every PR.
 - `THERMACELL_API_BASE_URL` - API base URL (https://api.iot.thermacell.com)
 - `THERMACELL_TEST_NODE_ID` - Optional specific device ID
 
-**Purpose**: Prevents integration tests from running automatically, requiring manual approval to test against real hardware/API.
+**Purpose**: Keeps the account secrets out of every other job. These tests change real hubs.
 
 ### testpypi
 
-**Protection Rules**:
-- ❌ No required reviewers (automatic)
-- ❌ No wait timer
-- ✅ Deployment branches: All branches
+**Protection Rules**: None
 
 **Secrets**: None (uses OIDC)
 
@@ -139,14 +130,15 @@ CI runs the same version check and build on every PR.
 
 ### pypi
 
-**Protection Rules**:
-- ✅ Required reviewers: 1
-- ✅ Wait timer: None
-- ✅ Deployment branches: `main` only
+**Protection Rules**: None, so publishing a GitHub release uploads to PyPI without
+an approval. The tag check in `publish.yml` prevents mistakes, but a manual run
+uses the workflow file of the chosen ref. To enforce the rule, limit deployments
+to tags `v*` in the environment settings. Don't limit them to `main`: releases run
+on the tag.
 
 **Secrets**: None (uses OIDC)
 
-**Purpose**: Production PyPI releases require manual approval as final safety check.
+**Purpose**: Production PyPI releases.
 
 **OIDC Configuration**:
 1. Go to https://pypi.org/manage/account/publishing/
@@ -161,45 +153,16 @@ CI runs the same version check and build on every PR.
 Configure at: https://github.com/joyfulhouse/pythermacell/settings/branch_protection_rules
 
 **Required Status Checks**:
-- ✅ `lint` - Linting & Type Checking
-- ✅ `test (3.13)` - Unit Tests (Python 3.13)
-- ✅ `test (3.14)` - Unit Tests (Python 3.14)
-- ✅ `integration-test` - Integration Tests
+- ✅ `CI Success` - all CI jobs, including Build Package
+- ✅ `Lint & Type Check`
+- ✅ `Unit Tests`
 
 **Branch Rules**:
 - ✅ Require status checks to pass before merging
 - ✅ Require branches to be up to date before merging
-- ✅ Require linear history (no merge commits)
-- ✅ Require signed commits (recommended)
+- ✅ Rules also apply to administrators
 - ❌ Allow force pushes: Disabled
 - ❌ Allow deletions: Disabled
-
-**Merge Options**:
-- ✅ Allow squash merging
-- ❌ Allow merge commits
-- ❌ Allow rebase merging
-
-### Setting Up Branch Protection
-
-```bash
-# Using GitHub CLI
-gh api repos/joyfulhouse/pythermacell/branches/main/protection \
-  --method PUT \
-  --field required_status_checks[strict]=true \
-  --field required_status_checks[contexts][]=lint \
-  --field required_status_checks[contexts][]="test (3.13)" \
-  --field required_status_checks[contexts][]="test (3.14)" \
-  --field required_status_checks[contexts][]=integration-test \
-  --field enforce_admins=true \
-  --field required_pull_request_reviews[required_approving_review_count]=1 \
-  --field restrictions=null
-```
-
-Or manually via GitHub UI:
-1. Go to Settings → Branches
-2. Click "Add branch protection rule"
-3. Branch name pattern: `main`
-4. Enable settings as listed above
 
 ## Publishing Process
 
@@ -338,8 +301,7 @@ Using GitHub UI:
 **Solution**:
 1. Ensure all required checks are passing
 2. Branch must be up-to-date with main
-3. Integration test approval required
-4. Check for merge conflicts
+3. Check for merge conflicts
 
 ## Monitoring
 

@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (#100)
+- A command in flight when its device or the client shuts down ends at once with
+  `ThermacellConnectionError`, because the device may have received it. Before,
+  its caller waited for the 10-second command timeout and got a `TimeoutError`.
+  A command that arrives during the shutdown returns `False` and isn't sent.
+- A command issued after shutdown no longer leaves a queue processor running.
+- Restarting auto-refresh while the client exits no longer leaves a poller
+  running.
+- `CircuitBreaker`: a success while OPEN, such as a login that succeeds on a
+  later retry, moves the breaker to HALF_OPEN and counts towards closing it.
+  Before, the next forced login raised `RuntimeError`.
+- A request whose 401 or 403 arrives after another request has already logged in
+  again retries with the new token instead of sending the password again.
+
+### Security
+- The login request no longer follows redirects, which could have sent the
+  password to another address. A redirected login raises
+  `TransientAuthenticationError`.
+
 ## [0.4.0] - 2026-12-23
 
 First stable release of the 0.4 line. It tells rejected credentials apart from a
