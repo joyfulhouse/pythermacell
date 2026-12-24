@@ -21,6 +21,7 @@ from pythermacell import (
     CircuitBreaker,
     CircuitState,
     CredentialsRejectedError,
+    ExponentialBackoff,
     ThermacellClient,
     ThermacellDevice,
     TransientAuthenticationError,
@@ -429,3 +430,52 @@ async def test_api_exit_closes_owned_session_when_handler_exit_is_cancelled() ->
     with pytest.raises(asyncio.CancelledError):
         await api.__aexit__(None, None, None)
     assert session.closed
+
+
+# ---------------------------------------------------------------------------
+# (#100) an answer after the breaker opened mid-login lets later logins through
+# ---------------------------------------------------------------------------
+
+
+async def _breaker_login(
+    aiohttp_client: Any, statuses: list[int], breaker: CircuitBreaker
+) -> tuple[AuthenticationHandler, list[int]]:
+    """Return a handler whose logins get the given statuses in order."""
+    posts: list[int] = []
+
+    async def login(_request: web.Request) -> web.Response:
+        posts.append(statuses[len(posts)])
+        return web.json_response(GOOD_LOGIN if posts[-1] == 200 else {}, status=posts[-1])
+
+    app = web.Application()
+    app.router.add_post("/v1/login2", login)
+    client = await aiohttp_client(app)
+    backoff = ExponentialBackoff(base_delay=0, max_retries=5)
+    return _handler(client, circuit_breaker=breaker, backoff=backoff), posts
+
+
+async def test_login_that_succeeds_after_the_breaker_opened_allows_the_next_login(aiohttp_client: Any) -> None:
+    breaker = CircuitBreaker(failure_threshold=3, success_threshold=2, clock=FakeClock())
+    handler, posts = await _breaker_login(aiohttp_client, [503, 503, 503, 200, 200], breaker)
+    assert await handler.authenticate() is True
+    assert breaker.state is CircuitState.HALF_OPEN
+    assert await handler.force_reauthenticate() is True  # raised RuntimeError before
+    assert breaker.state is CircuitState.CLOSED
+    assert posts == [503, 503, 503, 200, 200]
+
+
+async def test_rejection_after_the_breaker_opened_stays_visible(aiohttp_client: Any) -> None:
+    breaker = CircuitBreaker(failure_threshold=3, success_threshold=2, clock=FakeClock())
+    handler, _posts = await _breaker_login(aiohttp_client, [503, 503, 503, 401, 401], breaker)
+    for _ in range(2):
+        with pytest.raises(CredentialsRejectedError):
+            await handler.authenticate()
+
+
+async def test_failure_after_early_recovery_reopens_the_breaker(aiohttp_client: Any) -> None:
+    breaker = CircuitBreaker(failure_threshold=3, success_threshold=2, clock=FakeClock())
+    handler, _posts = await _breaker_login(aiohttp_client, [503, 503, 503, 200], breaker)
+    assert await handler.authenticate() is True
+    breaker.record_failure(TransientAuthenticationError("down again", status=503))
+    assert breaker.state is CircuitState.OPEN
+    assert not breaker.can_execute()
