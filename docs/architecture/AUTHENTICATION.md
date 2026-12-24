@@ -316,8 +316,11 @@ before.
 Since 0.4.0b2, `authenticate()`, `force_reauthenticate()` and
 `handle_auth_retry()` calls that overlap share one login attempt (single
 flight): the password is sent once and every caller gets the same result or
-exception. A call that starts after that attempt has finished logs in again, so
-requests whose 401s arrive far apart can still cause more than one login. A
+exception. A call that starts after that attempt has finished logs in again.
+`ThermacellAPI.request()` avoids that when it can: if its 401 or 403 is for a
+token that another request has already replaced, it retries with the new token
+instead of logging in again. After a rejected login there is no new token, so a
+later 401 still causes another login. A
 cancelled caller stops waiting without cancelling the shared attempt; leaving
 the handler's context cancels an attempt still in flight, and callers still
 waiting on it get `ThermacellConnectionError` (since 0.4.0b3; before, a bare
