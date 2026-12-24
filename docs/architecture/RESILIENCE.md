@@ -31,6 +31,7 @@ A circuit breaker can be in one of three states:
 ```
 CLOSED --[failures ≥ threshold]--> OPEN
 OPEN --[recovery timeout elapsed]--> HALF_OPEN
+OPEN --[an operation already running succeeds]--> HALF_OPEN (counts as the first success)
 HALF_OPEN --[success count reached]--> CLOSED
 HALF_OPEN --[any failure]--> OPEN
 ```

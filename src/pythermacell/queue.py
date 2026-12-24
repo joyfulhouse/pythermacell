@@ -19,6 +19,7 @@ from pythermacell.const import (
     DEFAULT_MAX_QUEUE_SIZE,
     DEFAULT_MIN_REQUEST_INTERVAL,
 )
+from pythermacell.exceptions import ThermacellConnectionError
 
 
 if TYPE_CHECKING:
@@ -103,6 +104,9 @@ class CommandQueue:
         self._processor_task: asyncio.Task[None] | None = None
         self._processing_event: asyncio.Event | None = None
         self._shutdown = False
+        # Set by shutdown() for good: a processor restarted by a late command
+        # stops as soon as the queue is empty, so nothing is left running.
+        self._stop_when_idle = False
 
     @property
     def pending_count(self) -> int:
@@ -135,10 +139,19 @@ class CommandQueue:
 
         Returns:
             Result of the API call (True/False) when it eventually executes.
+            False if the queue is shut down before the command is sent.
 
         Raises:
             asyncio.TimeoutError: If command doesn't complete within timeout.
+            ThermacellConnectionError: If the command was interrupted (for
+                example by `shutdown()`) after it was started. The device may
+                or may not have received it.
         """
+        if self._shutdown and self._processor_task is not None and not self._processor_task.done():
+            # shutdown() is stopping the processor, so nothing would run this.
+            _LOGGER.debug("Not queueing %s command: the queue is shutting down", command_type)
+            return False
+
         # Ensure processor is running (creates lock/event if needed for current event loop)
         self._ensure_processor_running()
 
@@ -255,6 +268,9 @@ class CommandQueue:
                     # Execute command outside lock
                     await self._execute_command(command)
 
+                if self._stop_when_idle:
+                    return
+
         except asyncio.CancelledError:
             _LOGGER.debug("Command queue processor cancelled")
             raise
@@ -284,6 +300,15 @@ class CommandQueue:
 
             _LOGGER.debug("Command %s completed: %s", command.command_type, result)
 
+        except asyncio.CancelledError:
+            # Tell the caller now instead of leaving it waiting for the command
+            # timeout. The request may have reached the device, so the outcome
+            # is unknown: neither True nor False.
+            if not command.future.done():
+                msg = f"The {command.command_type} command was interrupted; the device may have received it"
+                command.future.set_exception(ThermacellConnectionError(msg))
+            raise
+
         except Exception as exc:
             _LOGGER.exception("Command %s failed", command.command_type)
             if not command.future.done():
@@ -303,8 +328,14 @@ class CommandQueue:
             commands = list(self._queue.values())
             self._queue.clear()
 
-        for command in commands:
-            await self._execute_command(command)
+        try:
+            for command in commands:
+                await self._execute_command(command)
+        finally:
+            # If this call was cancelled, the remaining commands were never sent.
+            for command in commands:
+                if not command.future.done():
+                    command.future.set_result(False)
 
     async def cancel(self, command_type: str) -> bool:
         """Cancel a pending command of given type.
@@ -350,9 +381,12 @@ class CommandQueue:
     async def shutdown(self) -> None:
         """Shutdown the queue processor.
 
-        Cancels any pending commands and stops the background task.
+        Cancels any pending commands and stops the background task. A command
+        that was already started raises `ThermacellConnectionError` for its
+        caller, because the device may have received it.
         """
         self._shutdown = True
+        self._stop_when_idle = True
         if self._processing_event is not None:
             self._processing_event.set()  # Wake up processor
 

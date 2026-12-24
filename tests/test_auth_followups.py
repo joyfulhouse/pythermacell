@@ -21,15 +21,19 @@ from pythermacell import (
     CircuitBreaker,
     CircuitState,
     CredentialsRejectedError,
+    ExponentialBackoff,
     ThermacellClient,
     ThermacellDevice,
     TransientAuthenticationError,
 )
+from pythermacell.api import ThermacellAPI
 from pythermacell.auth import AuthenticationHandler
 from pythermacell.models import DeviceInfo, DeviceParams, DeviceState, DeviceStatus
 
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from aiohttp.test_utils import TestClient
 
 
@@ -429,3 +433,130 @@ async def test_api_exit_closes_owned_session_when_handler_exit_is_cancelled() ->
     with pytest.raises(asyncio.CancelledError):
         await api.__aexit__(None, None, None)
     assert session.closed
+
+
+# ---------------------------------------------------------------------------
+# (#100) a late 401 for a token that was already replaced doesn't log in again
+# ---------------------------------------------------------------------------
+
+
+async def _api_with_late_401(
+    aiohttp_client: Any, late_answer: Callable[[web.Request], Awaitable[web.Response]]
+) -> tuple[ThermacellAPI, list[int]]:
+    """Return an API client holding an expired token, and the list of logins it sends.
+
+    GET /user/nodes answers at once; GET /user/node_group is `late_answer`.
+    """
+    logins: list[int] = []
+
+    async def login(_request: web.Request) -> web.Response:
+        logins.append(len(logins) + 1)
+        return web.json_response({**GOOD_LOGIN, "accesstoken": f"new-{logins[-1]}"})
+
+    async def nodes(request: web.Request) -> web.Response:
+        return web.json_response({}, status=401 if request.headers["Authorization"] == "expired" else 200)
+
+    app = web.Application()
+    app.router.add_post("/v1/login2", login)
+    app.router.add_get("/v1/user/nodes", nodes)
+    app.router.add_get("/v1/user/node_group", late_answer)
+    client = await aiohttp_client(app)
+    handler = _handler(client)
+    handler.access_token, handler.user_id = "expired", "user-1"
+    handler.last_authenticated_at = datetime.now(UTC)
+    return ThermacellAPI(auth_handler=handler, session=client.session, base_url=handler.base_url), logins
+
+
+@pytest.mark.parametrize("status", [401, 403])
+async def test_late_401_retries_with_the_token_another_request_got(aiohttp_client: Any, status: int) -> None:
+    arrived, release = asyncio.Event(), asyncio.Event()
+    tokens: list[str] = []
+
+    async def late(request: web.Request) -> web.Response:
+        tokens.append(request.headers["Authorization"])
+        if tokens[-1] != "expired":
+            return web.json_response({"groups": []})
+        arrived.set()
+        await release.wait()
+        return web.json_response({}, status=status)
+
+    api, logins = await _api_with_late_401(aiohttp_client, late)
+    late_request = asyncio.ensure_future(api.get_groups())
+    async with asyncio.timeout(5):
+        await arrived.wait()
+        assert (await api.get_nodes())[0] == 200  # gets a 401 and logs in
+        release.set()
+        assert await late_request == (200, {"groups": []})
+    assert tokens == ["expired", "new-1"]
+    assert logins == [1]
+
+
+async def test_late_401_is_retried_only_once(aiohttp_client: Any) -> None:
+    """If the replacement token is refused too, the status is returned as before."""
+    arrived, release = asyncio.Event(), asyncio.Event()
+    tokens: list[str] = []
+
+    async def late(request: web.Request) -> web.Response:
+        tokens.append(request.headers["Authorization"])
+        arrived.set()
+        await release.wait()
+        return web.json_response({}, status=401)
+
+    api, logins = await _api_with_late_401(aiohttp_client, late)
+    late_request = asyncio.ensure_future(api.get_groups())
+    async with asyncio.timeout(5):
+        await arrived.wait()
+        await api.get_nodes()
+        release.set()
+        assert (await late_request)[0] == 401
+    assert tokens == ["expired", "new-1"]
+    assert logins == [1]
+
+
+# ---------------------------------------------------------------------------
+# (#100) an answer after the breaker opened mid-login lets later logins through
+# ---------------------------------------------------------------------------
+
+
+async def _breaker_login(
+    aiohttp_client: Any, statuses: list[int], breaker: CircuitBreaker
+) -> tuple[AuthenticationHandler, list[int]]:
+    """Return a handler whose logins get the given statuses in order."""
+    posts: list[int] = []
+
+    async def login(_request: web.Request) -> web.Response:
+        posts.append(statuses[len(posts)])
+        return web.json_response(GOOD_LOGIN if posts[-1] == 200 else {}, status=posts[-1])
+
+    app = web.Application()
+    app.router.add_post("/v1/login2", login)
+    client = await aiohttp_client(app)
+    backoff = ExponentialBackoff(base_delay=0, max_retries=5)
+    return _handler(client, circuit_breaker=breaker, backoff=backoff), posts
+
+
+async def test_login_that_succeeds_after_the_breaker_opened_allows_the_next_login(aiohttp_client: Any) -> None:
+    breaker = CircuitBreaker(failure_threshold=3, success_threshold=2, clock=FakeClock())
+    handler, posts = await _breaker_login(aiohttp_client, [503, 503, 503, 200, 200], breaker)
+    assert await handler.authenticate() is True
+    assert breaker.state is CircuitState.HALF_OPEN
+    assert await handler.force_reauthenticate() is True  # raised RuntimeError before
+    assert breaker.state is CircuitState.CLOSED
+    assert posts == [503, 503, 503, 200, 200]
+
+
+async def test_rejection_after_the_breaker_opened_stays_visible(aiohttp_client: Any) -> None:
+    breaker = CircuitBreaker(failure_threshold=3, success_threshold=2, clock=FakeClock())
+    handler, _posts = await _breaker_login(aiohttp_client, [503, 503, 503, 401, 401], breaker)
+    for _ in range(2):
+        with pytest.raises(CredentialsRejectedError):
+            await handler.authenticate()
+
+
+async def test_failure_after_early_recovery_reopens_the_breaker(aiohttp_client: Any) -> None:
+    breaker = CircuitBreaker(failure_threshold=3, success_threshold=2, clock=FakeClock())
+    handler, _posts = await _breaker_login(aiohttp_client, [503, 503, 503, 200], breaker)
+    assert await handler.authenticate() is True
+    breaker.record_failure(TransientAuthenticationError("down again", status=503))
+    assert breaker.state is CircuitState.OPEN
+    assert not breaker.can_execute()

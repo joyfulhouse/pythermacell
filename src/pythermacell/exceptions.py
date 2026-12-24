@@ -65,8 +65,8 @@ class CredentialsRejectedError(AuthenticationError):
 class TransientAuthenticationError(AuthenticationError):
     """The login could not complete, but the credentials were not rejected.
 
-    Raised for a login HTTP 429, any HTTP 5xx, and a success response whose
-    body is not a JSON object. Retry later; don't start a reauthentication
+    Raised for a login HTTP 429, any HTTP 5xx, a redirect (never followed), and
+    a success response whose body is not a JSON object. Retry later; don't start a reauthentication
     flow because of it. Timeouts and connection failures
     keep raising `ThermacellTimeoutError` and `ThermacellConnectionError`.
 

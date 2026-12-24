@@ -312,7 +312,8 @@ class AuthenticationHandler:
             CredentialsRejectedError: If the API explicitly rejected the
                 credentials (HTTP 401, or HTTP 400 with error code 101009).
             TransientAuthenticationError: If the login could not complete
-                (HTTP 429, HTTP 5xx, or a malformed response body).
+                (HTTP 429, HTTP 5xx, a malformed response body, or a redirect,
+                which is never followed).
             AuthenticationError: For any other login failure, such as an
                 undocumented status or a response without tokens.
             ThermacellTimeoutError: If the request times out.
@@ -465,7 +466,9 @@ class AuthenticationHandler:
 
             session = self._validate_session()
 
-            async with session.post(url, json=data, timeout=timeout) as response:
+            # Never follow a redirect: a 307 or 308 would send the password to
+            # whatever address the response names.
+            async with session.post(url, json=data, timeout=timeout, allow_redirects=False) as response:
                 await self._raise_for_login_status(response)
                 status = response.status
 
@@ -524,7 +527,7 @@ class AuthenticationHandler:
         """Raise the classified error for a non-200 login response.
 
         Raises:
-            TransientAuthenticationError: For HTTP 429 and HTTP 5xx.
+            TransientAuthenticationError: For HTTP 429, HTTP 5xx and HTTP 3xx.
             CredentialsRejectedError: For HTTP 401, and HTTP 400 with the
                 documented invalid-credentials error code.
             AuthenticationError: For any other non-200 status.
@@ -540,6 +543,12 @@ class AuthenticationHandler:
                 await asyncio.sleep(delay)
             msg = f"Rate limited (status {status})"
             raise TransientAuthenticationError(msg, status=status, retry_after=_retry_after_seconds(retry_after_header))
+
+        if HTTPStatus.MULTIPLE_CHOICES <= status < HTTPStatus.BAD_REQUEST:
+            # The login service never saw the credentials, so this says nothing
+            # about them. The target is untrusted and isn't logged.
+            msg = f"Login was redirected (status {status}); redirects are not followed"
+            raise TransientAuthenticationError(msg, status=status)
 
         if status == HTTPStatus.UNAUTHORIZED:
             msg = "Authentication failed: Invalid credentials"

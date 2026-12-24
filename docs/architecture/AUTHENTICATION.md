@@ -290,6 +290,7 @@ AuthenticationError` clauses behave exactly as before.
 | HTTP 400 with `error_code` 101009 ("Incorrect user name or password", per `docs/api/openapi.yaml`) | `CredentialsRejectedError` (`status=400`) | Credentials rejected. |
 | HTTP 429 | `TransientAuthenticationError` (`status=429`, `retry_after` from a numeric `Retry-After`) | Throttled. Retry later. |
 | HTTP 5xx | `TransientAuthenticationError` (`status`) | Cloud outage. Retry later. |
+| HTTP 3xx | `TransientAuthenticationError` (`status`) | Redirected. Never followed, so the password isn't sent to another address. |
 | HTTP 200 with a JSON content type whose body is invalid JSON, undecodable, or not a JSON object | `TransientAuthenticationError` (`status=200`) | Malformed response. Retry later. |
 | HTTP 200 with a non-JSON content type (for example an HTML error page) | `ThermacellConnectionError` | Unchanged from earlier releases. |
 | Any other status (for example 403, or 400 with another code), or a 200 without a usable access token or `custom:user_id` | `AuthenticationError` | Unclassified. Not success, and not proof the credentials are wrong. |
@@ -315,8 +316,11 @@ before.
 Since 0.4.0b2, `authenticate()`, `force_reauthenticate()` and
 `handle_auth_retry()` calls that overlap share one login attempt (single
 flight): the password is sent once and every caller gets the same result or
-exception. A call that starts after that attempt has finished logs in again, so
-requests whose 401s arrive far apart can still cause more than one login. A
+exception. A call that starts after that attempt has finished logs in again.
+`ThermacellAPI.request()` avoids that when it can: if its 401 or 403 is for a
+token that another request has already replaced, it retries with the new token
+instead of logging in again. After a rejected login there is no new token, so a
+later 401 still causes another login. A
 cancelled caller stops waiting without cancelling the shared attempt; leaving
 the handler's context cancels an attempt still in flight, and callers still
 waiting on it get `ThermacellConnectionError` (since 0.4.0b3; before, a bare
